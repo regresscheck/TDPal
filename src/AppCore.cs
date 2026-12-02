@@ -102,10 +102,9 @@ namespace TDPal
         int[] quietFactory = { 30, 35, 65 };
         int manualDefaultX = 30; // Manual's X as found on this unit; PredatorSense never changes it
 
-        // The X value used when a profile leaves X at 0.
-        public int DefaultX(int mode) { return mode == Profile.CustomSilent ? quietFactory[1] : manualDefaultX; }
-
-        public int EffectiveX(Profile p) { return p.X > 0 ? p.X : DefaultX(p.Mode); }
+        // The EC takes three limits per mode. The middle one (X) had no measurable effect when changed, so it is
+        // not a setting: each mode is always written with the X value found on the device.
+        int DefaultX(int mode) { return mode == Profile.CustomSilent ? quietFactory[1] : manualDefaultX; }
 
         void LoadQuietFactory()
         {
@@ -231,7 +230,6 @@ namespace TDPal
             if (p.Mode < 0 || p.Mode > Profile.CustomSilent) p.Mode = 2;
             p.Pl1 = Clamp(p.Pl1, MinPl1, MaxPl1);
             p.Pl2 = Clamp(p.Pl2, p.Pl1, MaxPl2);
-            if (p.X != 0) p.X = Clamp(p.X, MinPl1, MaxPl2);
             if (p.FanMode < Fans.Auto || p.FanMode > Fans.Custom) p.FanMode = Fans.Auto;
             p.Fan1 = Clamp(p.Fan1, 0, 100);
             p.Fan2 = Clamp(p.Fan2, 0, 100);
@@ -274,7 +272,7 @@ namespace TDPal
                     if (EcOk)
                     {
                         byte ecMode = (byte)p.Mode;
-                        int x = EffectiveX(p);
+                        int x = DefaultX(p.Mode);
                         if (p.Mode == 3)
                         {
                             if (!ec.SetLimits(3, p.Pl1, x, Math.Max(p.Pl1, p.Pl2))) error = "TDP write failed";
@@ -300,7 +298,7 @@ namespace TDPal
                     }
                     if (FrameLimitOk && !frameLimit.Set(p.FpsCap)) error = "FPS cap write failed";
                     LastError = error;
-                    AppLog.Write("apply " + ModeName(p.Mode) + " " + p.Pl1 + "/" + EffectiveX(p) + "/" + Math.Max(p.Pl1, p.Pl2) +
+                    AppLog.Write("apply " + ModeName(p.Mode) + " " + p.Pl1 + "/" + DefaultX(p.Mode) + "/" + Math.Max(p.Pl1, p.Pl2) +
                         " W, fans " + FanModeName(guard ? Fans.Auto : p.FanMode) + (error != null ? " - " + error : "") + "; EC now " + DescribeEc());
                 }
                 catch (Exception ex) { LastError = ex.Message; AppLog.Write("apply failed: " + ex.Message); }
@@ -343,7 +341,7 @@ namespace TDPal
                         {
                             int[] l = ec.GetLimits((byte)expectedMode);
                             if (l == null) return;
-                            int x = EffectiveX(p), pl2 = Math.Max(p.Pl1, p.Pl2);
+                            int x = DefaultX(p.Mode), pl2 = Math.Max(p.Pl1, p.Pl2);
                             if (l[0] != p.Pl1 || l[1] != x || l[2] != pl2)
                                 diff = "limits " + l[0] + "/" + l[1] + "/" + l[2] + " instead of " + p.Pl1 + "/" + x + "/" + pl2;
                         }

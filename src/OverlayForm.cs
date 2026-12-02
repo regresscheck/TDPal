@@ -110,8 +110,45 @@ namespace TDPal
         protected override void WndProc(ref Message m)
         {
             const int WM_MOUSEACTIVATE = 0x0021, MA_NOACTIVATE = 3;
+            if (traceInput) TraceInput(ref m);
             if (m.Msg == WM_MOUSEACTIVATE) { m.Result = (IntPtr)MA_NOACTIVATE; return; }
             base.WndProc(ref m);
+        }
+
+        // Diagnostics for touch problems: with trace_input=1 in settings.ini, the window messages that start, end or
+        // interrupt a touch / mouse drag are written to the log.
+        readonly bool traceInput = Settings.ReadBool("trace_input", false);
+        int traceMoves;
+
+        void TraceInput(ref Message m)
+        {
+            string name;
+            switch (m.Msg)
+            {
+                case 0x0200: if (((long)m.WParam & 1) != 0) traceMoves++; return; // WM_MOUSEMOVE with the button down
+                case 0x0201: name = "LBUTTONDOWN"; traceMoves = 0; break;
+                case 0x0202: name = "LBUTTONUP after " + traceMoves + " moves"; break;
+                case 0x0204: name = "RBUTTONDOWN"; break;
+                case 0x0205: name = "RBUTTONUP"; break;
+                case 0x0215: name = "CAPTURECHANGED after " + traceMoves + " moves"; break;
+                case 0x001F: name = "CANCELMODE"; break;
+                case 0x0119: name = "GESTURE id " + (long)m.WParam; break;
+                case 0x011A: name = "GESTURENOTIFY"; break;
+                case 0x0240: name = "TOUCH"; break;
+                case 0x0246: name = "POINTERDOWN"; break;
+                case 0x0247: name = "POINTERUP"; break;
+                case 0x024C: name = "POINTERCAPTURECHANGED"; break;
+                case 0x007E: name = "DISPLAYCHANGE"; break;
+                case 0x001A: name = "SETTINGCHANGE"; break;
+                case 0x0006: name = "ACTIVATE " + ((long)m.WParam & 0xFFFF); break;
+                case 0x0008: name = "KILLFOCUS"; break;
+                case 0x02A3: name = "MOUSELEAVE"; break;
+                default: return;
+            }
+            long lp = (long)m.LParam;
+            bool hasPoint = m.Msg >= 0x0201 && m.Msg <= 0x0205;
+            AppLog.Write("input " + name + (hasPoint ? " at " + (short)(lp & 0xFFFF) + "," + (short)((lp >> 16) & 0xFFFF) : "") +
+                (dragRow != null ? " (dragging " + dragRow.Id + ")" : ""));
         }
 
         // ================= show / hide =================
@@ -200,6 +237,12 @@ namespace TDPal
             int beforeIndex = before == null ? -1 : CurrentTab.Rows.IndexOf(before);
             tabs = model.Build();
             if (CurrentTab.Name != tabName) tabName = CurrentTab.Name; // e.g. the Rumble tab went away
+            if (dragRow != null)
+            {
+                // Every change rebuilds the rows, so a drag has to move on to the new object for the same setting.
+                string dragId = dragRow.Id;
+                dragRow = CurrentTab.Rows.Find(x => x.Id == dragId && x.Type == RowType.Slider);
+            }
             LayoutRows();
             // keep focus on the same row; if it vanished or got disabled, take the next usable row below, else above
             Row f = FocusedRow;
@@ -479,7 +522,8 @@ namespace TDPal
                 string big = pct >= 0 ? pct + "%" : "–";
                 string left = core.TimeLeft();
                 string small = (core.RemainingMwh / 1000.0).ToString("0.0") + " Wh · " +
-                    (core.OnAc ? "on charger" : left != null ? left + " left" : "measuring");
+                    (core.OnAc ? (core.ChargeMw > 0 ? "charging " + (core.ChargeMw / 1000.0).ToString("0.0") + " W" : "on charger")
+                        : left != null ? left + " left" : "measuring");
                 float tx = right - 26 - 8;
                 Txt(g, big, f15sb, Text1, new RectangleF(tx - 200, 8 + 1, 200, 18), StringAlignment.Far);
                 Txt(g, small, f11, Text2, new RectangleF(tx - 220, 8 + 19, 220, 13), StringAlignment.Far);
@@ -489,35 +533,39 @@ namespace TDPal
             // status block
             var block = new RectangleF(8, 48, 424, 48);
             Fill(g, SurfaceInset, block, 10);
-            float[] fr = { .8f, .8f, 1.3f, 1.1f };
+            // the two power readings sit side by side: SoC, whole device, then temperature and fans
+            float[] fr = { .8f, 1.1f, .8f, 1.3f };
+            const int cpuCell = 2;
             float x = block.X;
             bool hot = core.FanGuardActive;
-            string devLabel, devValue;
-            if (!core.BatteryKnown) { devLabel = "Device draw"; devValue = null; }
-            else if (core.OnAc) { devLabel = core.ChargeMw > 0 ? "Charging" : "On charger"; devValue = core.ChargeMw > 0 ? (core.ChargeMw / 1000.0).ToString("0.0") : null; }
-            else { devLabel = "Device draw"; devValue = double.IsNaN(core.DeviceWatts) ? null : core.DeviceWatts.ToString("0.0"); }
-            string[] labels = { "SoC", "CPU", "Fans 1 / 2", devLabel };
+            // Device draw comes from the battery's discharge rate, so there is no reading on the charger: the cell
+            // keeps its title and says why in grey; the charge rate is in the battery line above.
+            const int devCell = 1;
+            bool devOnCharger = core.BatteryKnown && core.OnAc;
+            string devValue = !core.BatteryKnown || core.OnAc || double.IsNaN(core.DeviceWatts) ? null : core.DeviceWatts.ToString("0.0");
+            string[] labels = { "SoC", "Device draw", "CPU", "Fans 1 / 2" };
             string[] values =
             {
                 double.IsNaN(core.SocWatts) ? null : core.SocWatts.ToString("0"),
+                devValue,
                 double.IsNaN(core.CpuTempC) ? null : core.CpuTempC.ToString("0"),
                 core.Fan1Rpm < 0 && core.Fan2Rpm < 0 ? null : (core.Fan1Rpm < 0 ? "–" : core.Fan1Rpm.ToString()) + " / " + (core.Fan2Rpm < 0 ? "–" : core.Fan2Rpm.ToString()),
-                devValue,
             };
-            string[] units = { "W", "°C", "rpm", "W" };
+            string[] units = { "W", "W", "°C", "rpm" };
             for (int i = 0; i < 4; i++)
             {
                 float w = 424 * fr[i] / 4f;
                 if (i > 0) using (var pen = new Pen(Line, 1)) g.DrawLine(pen, x + .5f, block.Y, x + .5f, block.Bottom);
                 Txt(g, labels[i], f11, Text2, new RectangleF(x + 10, block.Y + 7, w - 12, 13), StringAlignment.Near);
                 float vy = block.Y + 7 + 13;
-                if (values[i] == null) Txt(g, "–", f15sb, Text3, new RectangleF(x + 10, vy, w - 12, 20), StringAlignment.Near);
+                if (i == devCell && devOnCharger) Txt(g, "on charger", f13, Text3, new RectangleF(x + 10, vy, w - 12, 20), StringAlignment.Near);
+                else if (values[i] == null) Txt(g, "–", f15sb, Text3, new RectangleF(x + 10, vy, w - 12, 20), StringAlignment.Near);
                 else
                 {
-                    Color vc = i == 1 && hot ? WarnC : Text1;
+                    Color vc = i == cpuCell && hot ? WarnC : Text1;
                     Txt(g, values[i], f15sb, vc, new RectangleF(x + 10, vy, w - 12, 20), StringAlignment.Near);
                     float vw = TextW(g, values[i], f15sb);
-                    Txt(g, units[i], f11, i == 1 && hot ? WarnC : Text2, new RectangleF(x + 10 + vw + 3, vy + 2, 40, 20), StringAlignment.Near);
+                    Txt(g, units[i], f11, i == cpuCell && hot ? WarnC : Text2, new RectangleF(x + 10 + vw + 3, vy + 2, 40, 20), StringAlignment.Near);
                 }
                 x += w;
             }
@@ -620,6 +668,12 @@ namespace TDPal
                         if (lv == Level.Warn) WarnIcon(g, tx - 18, mid - 6, c);
                         else if (lv == Level.Error) ErrorIcon(g, tx - 18, mid - 6, c);
                     }
+                    break;
+                }
+                case RowType.Divider:
+                {
+                    float ly = (float)Math.Floor(b.Y + b.Height / 2) + .5f;
+                    using (var pen = new Pen(Line, 1)) g.DrawLine(pen, b.X + inner, ly, b.Right - inner, ly);
                     break;
                 }
                 case RowType.Note:
@@ -736,18 +790,7 @@ namespace TDPal
                 Txt(g, r.Label, f14, dis ? TextDis : Text1, new RectangleF(lr.X, b.Y + b.Height / 2 - 18, 128, 18), StringAlignment.Near);
                 Txt(g, r.Sub(), f12, dis ? TextDis : Text2, new RectangleF(lr.X, b.Y + b.Height / 2 + 1, 128, 16), StringAlignment.Near);
             }
-            else
-            {
-                Txt(g, r.Label, f14, dis ? TextDis : Text1, lr, StringAlignment.Near);
-                if (r.Tag != null)
-                {
-                    float lw = TextW(g, r.Label, f14);
-                    float tw = TextW(g, r.Tag, f10b) + 8;
-                    var tr = new RectangleF(lr.X + lw + 6, b.Y + b.Height / 2 - 7.5f, tw, 15);
-                    Stroke(g, LineStrong, new RectangleF(tr.X + .5f, tr.Y + .5f, tr.Width - 1, tr.Height - 1), 4, 1);
-                    Txt(g, r.Tag, f10b, dis ? TextDis : FillC, tr, StringAlignment.Center);
-                }
-            }
+            else Txt(g, r.Label, f14, dis ? TextDis : Text1, lr, StringAlignment.Near);
 
             string err = r.ErrorText != null ? r.ErrorText() : null;
             float valW = err != null ? 84 : 56;
@@ -767,9 +810,8 @@ namespace TDPal
             float frac = positions > r.Min ? (v - r.Min) / (float)(positions - r.Min) : 0;
             frac = Math.Max(0, Math.Min(1, frac));
             bool off = r.OffEnd && r.Get() == 0;
-            bool isDefault = r.IsDefault != null && r.IsDefault();
             Color fill = dis ? LineStrong : warn ? WarnC : focused ? Accent : FillC;
-            if (!off && !isDefault && frac > 0) Fill(g, fill, new RectangleF(trk.X, trk.Y, trk.Width * frac, th), th / 2);
+            if (!off && frac > 0) Fill(g, fill, new RectangleF(trk.X, trk.Y, trk.Width * frac, th), th / 2);
             if (r.Floor != null)
             {
                 float ff = (r.Floor() - r.Min) / (float)Math.Max(1, positions - r.Min);
@@ -784,20 +826,15 @@ namespace TDPal
             float tcx = trk.X + trk.Width * frac, tcy = trk.Y + th / 2;
             float knob = adjusting ? 24 : 18;
             if (adjusting) using (var halo = new SolidBrush(Color.FromArgb(89, Accent))) g.FillEllipse(halo, tcx - knob / 2 - 5, tcy - knob / 2 - 5, knob + 10, knob + 10);
-            if (isDefault)
-            {
-                using (var bb = new SolidBrush(Surface)) g.FillEllipse(bb, tcx - 9, tcy - 9, 18, 18);
-                using (var pen = new Pen(dis ? LineStrong : FillC, 2)) g.DrawEllipse(pen, tcx - 8, tcy - 8, 16, 16);
-            }
-            else using (var bb = new SolidBrush(dis ? LineStrong : Text1)) g.FillEllipse(bb, tcx - knob / 2, tcy - knob / 2, knob, knob);
+            using (var bb = new SolidBrush(dis ? LineStrong : Text1)) g.FillEllipse(bb, tcx - knob / 2, tcy - knob / 2, knob, knob);
 
-            string text = off ? "Off" : isDefault ? "Default" : v + r.Unit;
+            string text = off ? "Off" : v + r.Unit;
             if (adjusting)
             {
                 Fill(g, Accent, val, 6);
                 Txt(g, text, f14sb, OnAccent, val, StringAlignment.Center);
             }
-            else Txt(g, text, isDefault ? f14 : f14sb, dis ? TextDis : isDefault ? Text2 : warn ? WarnC : Text1, val, StringAlignment.Far);
+            else Txt(g, text, f14sb, dis ? TextDis : warn ? WarnC : Text1, val, StringAlignment.Far);
         }
 
         // ---- icons (logical px) ----

@@ -36,6 +36,7 @@ The version comes from `VERSION`. Releases are built by GitHub Actions; see [REL
 - **Limits:** PL1 8–40 W, PL2 at least PL1, up to 65 W.
 - **Exit** sets fans to Auto, restores Quiet's limits and the FPS cap from before TDPal first ran. Killing the process skips this; uninstalling still does it.
 - Settings and `tdpal.log` are in `%LOCALAPPDATA%\TDPal`.
+- `trace_input=1` in `settings.ini` (read at start) logs the window messages around touch and mouse drags.
 
 ## Command-line switches
 

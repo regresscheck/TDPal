@@ -10,7 +10,6 @@ namespace TDPal
         public int Mode = 2;      // 0 Balanced, 1 Turbo, 2 Quiet, 3 Manual, 4 Custom (silent) = Quiet with these limits
         public int Pl1 = 15;      // watts (Manual and Custom silent)
         public int Pl2 = 20;      // watts (Manual and Custom silent)
-        public int X = 0;         // watts, the EC's undocumented third limit (experimental); 0 = the mode's default
         public int FanMode = Fans.Auto;
         public int Fan1 = 30;     // percent (Custom only)
         public int Fan2 = 30;
@@ -43,7 +42,6 @@ namespace TDPal
             if (v.TryGetValue("mode", out x)) p.Mode = x;
             if (v.TryGetValue("pl1", out x)) p.Pl1 = x;
             if (v.TryGetValue("pl2", out x)) p.Pl2 = x;
-            if (v.TryGetValue("x", out x)) p.X = x;
             if (v.TryGetValue("fanmode", out x)) p.FanMode = x;
             if (v.TryGetValue("fan1", out x)) p.Fan1 = x;
             if (v.TryGetValue("fan2", out x)) p.Fan2 = x;
@@ -56,7 +54,7 @@ namespace TDPal
             Directory.CreateDirectory(Dir);
             File.WriteAllLines(FileFor(name), new[]
             {
-                "mode=" + p.Mode, "pl1=" + p.Pl1, "pl2=" + p.Pl2, "x=" + p.X,
+                "mode=" + p.Mode, "pl1=" + p.Pl1, "pl2=" + p.Pl2,
                 "fanmode=" + p.FanMode, "fan1=" + p.Fan1, "fan2=" + p.Fan2, "fps=" + p.FpsCap
             });
         }

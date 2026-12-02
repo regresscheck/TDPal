@@ -3,9 +3,10 @@ using System.Collections.Generic;
 
 namespace TDPal
 {
-    // The panel's content as data. Every setting is one of six row types (plus section headers and notes); the
-    // form lays them out and handles input the same way for all of them, so a new setting is a new description here.
-    internal enum RowType { Section, Slider, Segment, Toggle, Action, Info, Note }
+    // The panel's content as data. Every setting is one of six row types (plus section headers, notes and divider
+    // lines); the form lays them out and handles input the same way for all of them, so a new setting is a new
+    // description here.
+    internal enum RowType { Section, Slider, Segment, Toggle, Action, Info, Note, Divider }
     internal enum Level { Normal, Accent, Ok, Warn, Error }
 
     internal sealed class Row
@@ -13,7 +14,6 @@ namespace TDPal
         public RowType Type;
         public string Id;                 // stable within its tab: keeps focus across rebuilds
         public string Label = "";
-        public string Tag;                // small outlined tag after the label ("EXP", "DX 9/11")
         public Func<string> Sub;          // slider/toggle: grey text; stacked segment: describes the selection
         public Func<Level> SubLevel;
         public Func<bool> Enabled;        // null = enabled. Disabled rows are greyed and skipped.
@@ -32,7 +32,6 @@ namespace TDPal
         public Action<int> Set;
         public string Unit = "";
         public bool OffEnd;               // one stop past Max means Off (Get returns 0 for Off)
-        public Func<bool> IsDefault;      // hollow thumb, value reads "Default"
         public Func<int> Floor;           // tick on the track; the thumb stops there
         public bool Prominent;            // 56 high, 8 px track, label over sub
         public Func<string> ErrorText;    // non-null: no thumb, red value text (e.g. "Unavailable")
@@ -75,6 +74,7 @@ namespace TDPal
                     case RowType.Section: return 28;
                     case RowType.Info: return 32;
                     case RowType.Note: return 24;
+                    case RowType.Divider: return 13;
                     case RowType.Slider: return Prominent ? 56 : 44;
                     case RowType.Segment: return Stacked ? 72 : 44;
                     default: return 44;
@@ -124,8 +124,9 @@ namespace TDPal
             var quick = new Tab("Quick", false);
             quick.Rows.Add(Section("This game", ScopeProfile));
             quick.Rows.Add(ModeRow("q.mode"));
-            quick.Rows.Add(FpsRow("q.fps", true));
             if (custom) { quick.Rows.Add(Pl1Row("q.pl1")); quick.Rows.Add(Pl2Row("q.pl2")); }
+            quick.Rows.Add(Divider()); // power above, frame rate below
+            quick.Rows.Add(FpsRow("q.fps"));
             if (!core.EcOk && !core.FrameLimitOk)
                 quick.Rows.Add(Note("Nothing on Quick works without the EC. LB / RB still reach the other tabs.", Level.Error));
             tabs.Add(quick);
@@ -137,7 +138,6 @@ namespace TDPal
             {
                 power.Rows.Add(Pl1Row("p.pl1"));
                 power.Rows.Add(Pl2Row("p.pl2"));
-                power.Rows.Add(XRow());
             }
             power.Rows.Add(Section("Cooling", delegate
             {
@@ -157,8 +157,8 @@ namespace TDPal
             var display = new Tab("Display", true);
             display.Rows.Add(Section("Frame rate", delegate { return core.FrameLimitOk ? "Saved to " + ProfileName : "FPS cap unavailable"; },
                 delegate { return core.FrameLimitOk ? Level.Normal : Level.Warn; }));
-            display.Rows.Add(FpsRow("d.fps", false));
-            display.Rows.Add(Note("Intel driver cap. Works in DirectX 9 and 11 games only. Far right or A = Off.", Level.Normal));
+            display.Rows.Add(FpsRow("d.fps"));
+            display.Rows.Add(Note("Intel driver cap. Works in DirectX 9 and 11 games only. Slide fully right for Off.", Level.Normal));
             display.Rows.Add(new Row
             {
                 Type = RowType.Toggle, Id = "d.counter", Label = "Show FPS counter in game",
@@ -225,6 +225,8 @@ namespace TDPal
         {
             return new Row { Type = RowType.Note, Label = text, ValueLevel = delegate { return level; } };
         }
+
+        static Row Divider() { return new Row { Type = RowType.Divider }; }
 
         static Row Info(string label, Func<bool> ok, string good, string bad, Level badLevel)
         {
@@ -298,25 +300,15 @@ namespace TDPal
             };
         }
 
-        Row XRow()
-        {
-            return new Row
-            {
-                Type = RowType.Slider, Id = "p.x", Label = "Limit X", Tag = "EXP", Unit = " W", Enabled = EcEnabled,
-                Min = core.MinPl1, Max = core.MaxPl2, Step = 1,
-                Get = delegate { return core.EffectiveX(P); },
-                IsDefault = delegate { return P.X == 0; },
-                Set = delegate(int v) { v = Clamp(v, core.MinPl1, core.MaxPl2); if (v != core.EffectiveX(P) || P.X == 0) Update(p => p.X = v); },
-                A = delegate { if (P.X != 0) Update(p => p.X = 0); },
-                AName = delegate { return P.X != 0 ? "Default" : null; },
-            };
-        }
+        // What A turns the cap on to while it is Off: the last cap used since start, else 60 fps.
+        // A always does something on this row, so the footer always shows its hint.
+        int CapForA() { return lastFpsCap != 0 ? lastFpsCap : Clamp(60, AppCore.MinFps, core.MaxFps); }
 
-        Row FpsRow(string id, bool tagged)
+        Row FpsRow(string id)
         {
             return new Row
             {
-                Type = RowType.Slider, Id = id, Label = "FPS cap", Tag = tagged ? "DX 9/11" : null, OffEnd = true,
+                Type = RowType.Slider, Id = id, Label = "FPS cap", OffEnd = true,
                 Enabled = delegate { return core.FrameLimitOk; },
                 ErrorText = delegate { return core.FrameLimitOk ? null : "Unavailable"; },
                 Min = AppCore.MinFps, Max = core.MaxFps, Step = AppCore.FpsStep,
@@ -329,9 +321,9 @@ namespace TDPal
                 A = delegate
                 {
                     if (P.FpsCap != 0) { lastFpsCap = P.FpsCap; Update(p => p.FpsCap = 0); }
-                    else if (lastFpsCap != 0) { int c = lastFpsCap; Update(p => p.FpsCap = c); }
+                    else { int c = CapForA(); Update(p => p.FpsCap = c); }
                 },
-                AName = delegate { return P.FpsCap != 0 ? "Cap off" : lastFpsCap != 0 ? "Cap " + lastFpsCap : null; },
+                AName = delegate { return P.FpsCap != 0 ? "Cap off" : "Cap " + CapForA(); },
             };
         }
 
