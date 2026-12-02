@@ -66,6 +66,7 @@ namespace TDPal
             frameLimit.RecordOriginal();
             PredatorSenseOnButton = !AcerService.IsDisabled();
             ShowFpsCounter = Settings.ReadBool("fps_counter", false);
+            GameInput = Clamp(Settings.ReadInt("game_input", InputBlock), InputShared, InputBlock);
             if (!ProfileStore.Exists(DefaultName)) ProfileStore.Save(DefaultName, FromHardware());
             Current = Sanitize(ProfileStore.Load(DefaultName));
             AppLog.Write("start, pid " + Process.GetCurrentProcess().Id + "; profile " + ModeName(Current.Mode) + " " + Current.Pl1 + "/" + Current.Pl2 +
@@ -416,6 +417,26 @@ namespace TDPal
         }
 
         public void TestVibration() { ThreadPool.QueueUserWorkItem(delegate { PadVibration.TestBuzz(); }); }
+
+        // ---- Controller presses kept away from the game while the panel is open ----
+        // Shared: the game gets every press too. Focus: the panel takes the foreground, and games that ignore the
+        // controller in the background stop reacting (all buttons keep working, but exclusive-fullscreen games
+        // minimize). Block: PadCapture switches the controller out of XInput instead; the game keeps the
+        // foreground and gets no gamepad input, but only d-pad, A and B reach the panel.
+        public const int InputShared = 0, InputFocus = 1, InputBlock = 2;
+        public int GameInput { get; private set; }
+
+        public void SetGameInput(int mode)
+        {
+            GameInput = Clamp(mode, InputShared, InputBlock);
+            Settings.WriteInt("game_input", GameInput);
+            RaiseChanged();
+        }
+
+        // The controller's gamepad mode. These block for up to a second: call them off the UI thread.
+        public bool PadReadMode(out int mode, out int mkeys) { lock (vibGate) return pad.ReadMode(out mode, out mkeys); }
+        public bool PadSetMode(int mode, int mkeys) { lock (vibGate) return pad.SetMode(mode, mkeys); }
+        public void PadRecoverMode() { lock (vibGate) PadCapture.Recover(pad); }
 
         // In-game FPS readout (FpsOverlay); the tray app shows or hides it on Changed.
         public bool ShowFpsCounter { get; private set; }

@@ -115,14 +115,19 @@ namespace TDPal
             catch { return fallback; }
         }
 
+        static readonly object writeGate = new object(); // writes come from the UI thread and from PadCapture's worker
+
         public static void WriteInt(string key, int value)
         {
-            Directory.CreateDirectory(ProfileStore.Root);
-            var d = File.Exists(File_) ? ProfileStore.ReadInts(File_) : new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            d[key] = value;
-            var lines = new List<string>();
-            foreach (KeyValuePair<string, int> kv in d) lines.Add(kv.Key + "=" + kv.Value);
-            File.WriteAllLines(File_, lines.ToArray());
+            lock (writeGate)
+            {
+                Directory.CreateDirectory(ProfileStore.Root);
+                var d = File.Exists(File_) ? ProfileStore.ReadInts(File_) : new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                d[key] = value;
+                var lines = new List<string>();
+                foreach (KeyValuePair<string, int> kv in d) lines.Add(kv.Key + "=" + kv.Value);
+                File.WriteAllLines(File_, lines.ToArray());
+            }
         }
 
         public static bool ReadBool(string key, bool fallback)
@@ -136,14 +141,6 @@ namespace TDPal
             catch { return fallback; }
         }
 
-        public static void WriteBool(string key, bool value)
-        {
-            Directory.CreateDirectory(ProfileStore.Root);
-            var d = File.Exists(File_) ? ProfileStore.ReadInts(File_) : new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            d[key] = value ? 1 : 0;
-            var lines = new List<string>();
-            foreach (KeyValuePair<string, int> kv in d) lines.Add(kv.Key + "=" + kv.Value);
-            File.WriteAllLines(File_, lines.ToArray());
-        }
+        public static void WriteBool(string key, bool value) { WriteInt(key, value ? 1 : 0); }
     }
 }

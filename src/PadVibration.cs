@@ -135,6 +135,31 @@ namespace TDPal
             }
         }
 
+        // Gamepad mode (PadCapture): 0x26 reads it -> type 0x27 (byte 5 mode, byte 6 M-keys function);
+        // 0x24 <mode> <M-keys> switches it -> ack type 0x06. Mode 1 = XInput, 4 = Desktop (keyboard and mouse).
+        public bool ReadMode(out int mode, out int mkeys)
+        {
+            mode = mkeys = -1;
+            lock (gate)
+            {
+                byte[] r = Send(new byte[] { 0x26 }, 0x27, 800, null);
+                if (r == null) return false;
+                mode = r[5]; mkeys = r[6];
+                return true;
+            }
+        }
+
+        // True when the controller reports the new mode (the ack alone can get lost among other replies).
+        public bool SetMode(int mode, int mkeys)
+        {
+            lock (gate)
+            {
+                if (Send(new byte[] { 0x24, (byte)mode, (byte)mkeys }, 0x06, 800, null) != null) return true;
+                int m, k;
+                return ReadMode(out m, out k) && m == mode;
+            }
+        }
+
         // A short buzz through XInput so the new setting can be felt: strong (left) motor, then light (right) motor.
         public static void TestBuzz()
         {

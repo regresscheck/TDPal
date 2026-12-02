@@ -26,6 +26,7 @@ The version comes from `VERSION`. Releases are built by GitHub Actions; see [REL
 | Rumble | Controller vendor HID `0502:F901`, usage page `0xFFA0` |
 | FPS counter | ETW: DXGI and D3D9 `Present_Start`, counted per process |
 | Predator button | Controller `0502:F901` MI_02 Col04, input report `37 81 FF` |
+| Game input: Block | Controller gamepad mode on the same vendor HID: `0x26` reads it, `0x24 <mode> <M-keys>` sets it (1 XInput, 4 Desktop) |
 | Status header | RAPL energy counter, Acer `GetGamingSysInfo`, WMI `BatteryStatus` |
 
 ## Behaviour
@@ -35,6 +36,10 @@ The version comes from `VERSION`. Releases are built by GitHub Actions; see [REL
 - **Fan guard:** with custom fan speeds, fans go to Auto at 65 °C on Acer's CPU sensor and back at 55 °C (or above 15 W CPU power when there is no temperature).
 - **Limits:** PL1 8–40 W, PL2 at least PL1, up to 65 W.
 - **Exit** sets fans to Auto, restores Quiet's limits and the FPS cap from before TDPal first ran. Killing the process skips this; uninstalling still does it.
+- **Game input while open** (System tab): XInput can't be withheld from a game, so there are three levels.
+  - *Shared:* the panel never takes focus and the game gets every press too.
+  - *Focus:* the panel takes the foreground while it is open and hands it back on close. Games that ignore the controller in the background stop reacting; some keep reading it, and exclusive-fullscreen games minimize.
+  - *Block* (default): the controller is switched to its Desktop mode and the game keeps the foreground. The controller stays connected but reports nothing through XInput; the d-pad arrives as arrow keys, A as left click and B as right click, and every other button sends nothing. Low-level hooks swallow those keys and clicks, turn them back into button presses for the panel (`src/PadCapture.cs`), and the controller is switched back when the panel closes. LB / RB don't work then: the tab strip is a focus stop above the first row.
 - Settings and `tdpal.log` are in `%LOCALAPPDATA%\TDPal`.
 - `trace_input=1` in `settings.ini` (read at start) logs the window messages around touch and mouse drags.
 
@@ -52,5 +57,5 @@ Used by the installer. The exe always runs as administrator.
 ## Known limits
 
 - The panel doesn't show over exclusive fullscreen games, only borderless and windowed.
-- Games still receive controller input while the panel is open.
+- "Game input while open": Focus minimizes exclusive-fullscreen games, pauses some others, and doesn't stop games that read the controller in the background. With Block only the d-pad, A and B work in the panel, the left stick moves the mouse pointer, and a game that reads the keyboard or mouse through raw input still sees those arrow keys and clicks.
 - The FPS cap applies to DirectX 9 and 11 games only; the FPS counter doesn't see Vulkan or OpenGL.

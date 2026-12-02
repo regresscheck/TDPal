@@ -200,6 +200,19 @@ namespace TDPal
                 SubLevel = delegate { return Level.Error; },
             });
             system.Rows.Add(Note("Starts or stops a Windows service. Takes a few seconds.", Level.Normal));
+            system.Rows.Add(Section("Controller", AllGames));
+            system.Rows.Add(new Row
+            {
+                Type = RowType.Segment, Id = "s.input", Label = "Game input while open", Stacked = true,
+                Options = core.PadOk ? new[] { "Shared", "Focus", "Block" } : new[] { "Shared", "Focus" },
+                Selected = delegate { return Math.Min(core.GameInput, core.PadOk ? 2 : 1); },
+                Select = delegate(int i) { if (i != core.GameInput) core.SetGameInput(i); },
+            });
+            int input = Math.Min(core.GameInput, core.PadOk ? 2 : 1);
+            system.Rows.Add(Note(
+                input == AppCore.InputShared ? "The game gets every press too." :
+                input == AppCore.InputFocus ? "The panel takes focus, so most games ignore the controller. Fullscreen games minimize; a few keep reading it." :
+                "The game gets no controller input and stays on screen. Only the d-pad, A and B work here: go up to the tabs, then left / right.", Level.Normal));
             system.Rows.Add(Section("Device", null));
             system.Rows.Add(Info("Embedded controller", delegate { return core.EcOk; }, "Connected", "Not found", Level.Error));
             system.Rows.Add(Info("Fan control", delegate { return core.FansOk; }, "Available", "Unavailable", Level.Warn));

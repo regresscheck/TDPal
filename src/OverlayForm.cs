@@ -12,6 +12,8 @@ namespace TDPal
     // names what the controller buttons do on the focused row. Everything is drawn in logical px under a scale
     // transform, so the design's token values are used as they are.
     // Controller (XInput): up/down move, left/right change, A = the row's action, B closes, LB/RB switch tabs.
+    // The tab strip is also a focus stop above the first row (left/right switch tabs there), because LB/RB send
+    // nothing while PadCapture holds the controller.
     // Touch/mouse: tap tabs and rows, drag sliders, drag the list to scroll, tap outside to close.
     internal sealed class OverlayForm : Form
     {
@@ -38,6 +40,9 @@ namespace TDPal
         List<Tab> tabs = new List<Tab>();
         string tabName = "Quick";
         readonly Dictionary<string, string> focusByTab = new Dictionary<string, string>();
+        bool tabFocus;                // focus is on the tab strip instead of a row
+        readonly PadCapture capture;
+        IntPtr gameWindow;            // foreground window the panel took over from, to hand focus back
         float bodyTop, bodyBottom, tabsTop, scrollY, contentH;
         readonly List<KeyValuePair<RectangleF, string>> tabHits = new List<KeyValuePair<RectangleF, string>>();
 
@@ -78,6 +83,7 @@ namespace TDPal
             Opacity = 0.97;
             Text = "TDPal";
 
+            capture = new PadCapture(core, this);
             padTimer.Interval = 33;
             padTimer.Tick += PadTick;
             core.Changed += delegate { if (IsHandleCreated) BeginInvoke((MethodInvoker)Rebuild); };
@@ -93,8 +99,9 @@ namespace TDPal
             return f;
         }
 
-        // The panel never takes focus: many games minimize (or pause) when they lose focus. Input comes from
-        // XInput polling and from touch/mouse, which do not need focus.
+        // A tap never gives the panel focus: many games minimize (or pause) when they lose focus. Input comes from
+        // XInput polling and from touch/mouse, which do not need focus. Only with "Game input while open" on Focus
+        // does the panel take the foreground itself while it is open (SyncCapture), and hand it back on close.
         protected override CreateParams CreateParams
         {
             get
@@ -111,6 +118,7 @@ namespace TDPal
         {
             const int WM_MOUSEACTIVATE = 0x0021, MA_NOACTIVATE = 3;
             if (traceInput) TraceInput(ref m);
+            if (m.Msg == 0x00FF) capture.OnRawInput(m.LParam); // WM_INPUT
             if (m.Msg == WM_MOUSEACTIVATE) { m.Result = (IntPtr)MA_NOACTIVATE; return; }
             base.WndProc(ref m);
         }
@@ -168,6 +176,7 @@ namespace TDPal
         {
             core.RefreshPredatorSenseState();
             core.RefreshVibration(); // pick up changes made in PredatorSense
+            tabFocus = false;
             Rebuild();
             PlaceOnScreen();
             Show();
@@ -175,13 +184,56 @@ namespace TDPal
             ignoreFirstPoll = true; // ignore buttons already held (e.g. the press that opened the panel)
             prevMouseDown = true;
             padTimer.Start();
+            SyncCapture();
         }
 
         public void HidePanel()
         {
             padTimer.Stop();
             dragRow = null;
+            closeOnRelease = false;
+            ReleaseCapture();
             Hide();
+        }
+
+        // "Game input while open" (AppCore.GameInput). Focus: the panel is the foreground window while it is open
+        // (exclusive-fullscreen games minimize). Block: PadCapture holds the controller instead and the game keeps
+        // the foreground, so it stays on screen.
+        void SyncCapture()
+        {
+            int mode = Visible ? core.GameInput : AppCore.InputShared;
+            bool wantCapture = mode == AppCore.InputBlock && core.PadOk;
+            if (!wantCapture) { captureTried = false; capture.Stop(); }
+            else if (!captureTried) // once per opening: if the controller refuses, the panel stays on XInput
+            {
+                captureTried = true;
+                capture.Start();
+            }
+            if (mode != AppCore.InputFocus) GiveFocusBack();
+            else if (!focusTaken)
+            {
+                focusTaken = true;
+                IntPtr fg = Native.GetForegroundWindow();
+                if (fg != Handle) gameWindow = fg;
+                if (!Native.ForceForeground(Handle)) AppLog.Write("panel could not take the foreground");
+            }
+        }
+
+        bool captureTried, focusTaken, closeOnRelease;
+
+        void ReleaseCapture()
+        {
+            captureTried = false;
+            capture.Stop();
+            GiveFocusBack();
+        }
+
+        // Hands the foreground back while the panel still has it (only the foreground process may do that).
+        void GiveFocusBack()
+        {
+            if (focusTaken && gameWindow != IntPtr.Zero && Native.GetForegroundWindow() == Handle) Native.SetForegroundWindow(gameWindow);
+            gameWindow = IntPtr.Zero;
+            focusTaken = false;
         }
 
         void PlaceOnScreen()
@@ -219,7 +271,11 @@ namespace TDPal
             }
         }
 
-        Row FocusedRow
+        // The row the controller acts on; none while focus is on the tab strip.
+        Row FocusedRow { get { return tabFocus ? null : RememberedRow; } }
+
+        // The current tab's focus row, kept while focus is on the tab strip.
+        Row RememberedRow
         {
             get
             {
@@ -233,7 +289,7 @@ namespace TDPal
 
         void Rebuild()
         {
-            Row before = tabs.Count > 0 ? FocusedRow : null; // no tabs yet on the first build
+            Row before = tabs.Count > 0 ? RememberedRow : null; // no tabs yet on the first build
             int beforeIndex = before == null ? -1 : CurrentTab.Rows.IndexOf(before);
             tabs = model.Build();
             if (CurrentTab.Name != tabName) tabName = CurrentTab.Name; // e.g. the Rumble tab went away
@@ -245,8 +301,9 @@ namespace TDPal
             }
             LayoutRows();
             // keep focus on the same row; if it vanished or got disabled, take the next usable row below, else above
-            Row f = FocusedRow;
+            Row f = RememberedRow;
             if (f == null || !f.Focusable) FocusNear(beforeIndex);
+            if (Visible) SyncCapture(); // "Game input while open" changed, or the controller appeared
             Invalidate();
         }
 
@@ -324,11 +381,20 @@ namespace TDPal
             List<Row> rows = CurrentTab.Rows;
             var usable = new List<Row>();
             foreach (Row r in rows) if (r.Focusable) usable.Add(r);
-            if (usable.Count == 0) return;
-            Row f = FocusedRow;
-            int i = f == null ? (dir > 0 ? -1 : 0) : usable.IndexOf(f);
-            i = (i + dir + usable.Count) % usable.Count; // wraps (the profile chip joins this loop once profiles exist)
-            focusByTab[CurrentTab.Name] = usable[i].Id;
+            // The loop is: tab strip, rows top to bottom, tab strip again (the profile chip joins once profiles exist).
+            if (tabFocus)
+            {
+                if (usable.Count == 0) return;
+                tabFocus = false;
+                focusByTab[CurrentTab.Name] = usable[dir > 0 ? 0 : usable.Count - 1].Id;
+            }
+            else
+            {
+                Row f = RememberedRow;
+                int i = (f == null ? -1 : usable.IndexOf(f)) + dir;
+                if (f == null || i < 0 || i >= usable.Count) { tabFocus = true; scrollY = 0; }
+                else focusByTab[CurrentTab.Name] = usable[i].Id;
+            }
             EnsureVisible();
             Invalidate();
         }
@@ -340,9 +406,15 @@ namespace TDPal
             tabName = tabs[i].Name;
             scrollY = 0;
             LayoutRows();
-            Row f = FocusedRow;
+            Row f = RememberedRow;
             if (f == null || !f.Focusable) FocusNear(0); else EnsureVisible();
             Invalidate();
+        }
+
+        // Left / right: switches tabs on the tab strip, changes the value on a row.
+        void Horizontal(int dir)
+        {
+            if (tabFocus) SwitchTab(dir); else Adjust(FocusedRow, dir);
         }
 
         static int SliderPositions(Row r) { return r.OffEnd ? r.Max + r.Step : r.Max; }
@@ -592,9 +664,11 @@ namespace TDPal
             tabHits.Clear();
             float y = tabsTop, h = 40;
             using (var pen = new Pen(Line, 1)) g.DrawLine(pen, 0, y + h + .5f, W, y + h + .5f);
-            float lbW = KeyCap(g, "LB", 10, y + h / 2);
+            // LB / RB send nothing while the controller is captured, so their key caps are left out then
+            bool caps = !capture.Running;
+            float lbW = Math.Max(22, TextW(g, "LB", f10b) + 8);
             float rbW = Math.Max(22, TextW(g, "RB", f10b) + 8);
-            KeyCap(g, "RB", W - 10 - rbW, y + h / 2);
+            if (caps) { KeyCap(g, "LB", 10, y + h / 2); KeyCap(g, "RB", W - 10 - rbW, y + h / 2); }
             float x0 = 10 + lbW + 2, x1 = W - 10 - rbW - 2;
             float tw = (x1 - x0 - 2 * (tabs.Count - 1)) / tabs.Count;
             for (int i = 0; i < tabs.Count; i++)
@@ -603,13 +677,19 @@ namespace TDPal
                 bool on = t == CurrentTab;
                 var r = new RectangleF(x0 + i * (tw + 2), y, tw, h);
                 tabHits.Add(new KeyValuePair<RectangleF, string>(r, t.Name));
+                if (on && tabFocus)
+                {
+                    var fr = new RectangleF(r.X, y + 4, r.Width, h - 8);
+                    Fill(g, FocusFill, fr, 10);
+                    Stroke(g, Accent, new RectangleF(fr.X + 1, fr.Y + 1, fr.Width - 2, fr.Height - 2), 9, 2);
+                }
                 float nameW = TextW(g, t.Name, f13sb);
                 float dot = t.PerGame ? 10 : 0;
                 float sx = r.X + (r.Width - nameW - dot) / 2;
                 if (t.PerGame)
                     using (var b = new SolidBrush(LineStrong)) g.FillEllipse(b, sx, y + h / 2 - 2.5f, 5, 5); // grey: Default profile
                 Txt(g, t.Name, f13sb, on ? Text1 : Text2, new RectangleF(sx + dot, y, nameW + 2, h), StringAlignment.Near);
-                if (on) Fill(g, Accent, new RectangleF(r.X + 6, y + h - 2, r.Width - 12, 3), 1.5f);
+                if (on && !tabFocus) Fill(g, Accent, new RectangleF(r.X + 6, y + h - 2, r.Width - 12, 3), 1.5f);
             }
         }
 
@@ -621,7 +701,8 @@ namespace TDPal
             Tracked(g, "TDPAL", f11b, Text2, 12, mid, .9f);
 
             var hints = new List<KeyValuePair<string, string>>();
-            if (focused != null) hints.Add(new KeyValuePair<string, string>("↕", "Move"));
+            if (focused != null || tabFocus) hints.Add(new KeyValuePair<string, string>("↕", "Move"));
+            if (tabFocus) hints.Add(new KeyValuePair<string, string>("↔", "Tab"));
             if (focused != null && focused.HasValue && focused.IsEnabled && !focused.Locked) hints.Add(new KeyValuePair<string, string>("↔", "Change"));
             string a = ANameFor(focused);
             if (a != null) hints.Add(new KeyValuePair<string, string>("A", a));
@@ -898,14 +979,21 @@ namespace TDPal
 
         // ================= input: keyboard (only if the panel ever has focus) =================
 
+        bool loggedKeyPath;
+
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            if (capture.Running && !loggedKeyPath && keyData >= Keys.Left && keyData <= Keys.Down)
+            {
+                loggedKeyPath = true; // PadCapture's hook normally swallows these first
+                AppLog.Write("controller capture: arrow keys arrive as key messages");
+            }
             switch (keyData)
             {
                 case Keys.Up: MoveFocus(-1); return true;
                 case Keys.Down: MoveFocus(1); return true;
-                case Keys.Left: Adjust(FocusedRow, -1); return true;
-                case Keys.Right: Adjust(FocusedRow, 1); return true;
+                case Keys.Left: Horizontal(-1); return true;
+                case Keys.Right: Horizontal(1); return true;
                 case Keys.PageUp: SwitchTab(-1); return true;
                 case Keys.PageDown: SwitchTab(1); return true;
                 case Keys.Enter:
@@ -969,6 +1057,7 @@ namespace TDPal
             Row r = RowAt(p);
             dragStart = p; dragStartScroll = scrollY; dragDecided = false; dragScroll = false; dragRow = null;
             if (r == null || !r.Focusable) { dragRow = null; dragDecided = false; return; }
+            tabFocus = false;
             focusByTab[CurrentTab.Name] = r.Id;
             if (r.Type == RowType.Slider)
             {
@@ -1040,7 +1129,8 @@ namespace TDPal
             }
             prevMouseDown = mouseDown;
 
-            ushort b = ReadPad();
+            // While PadCapture holds the controller, XInput is frozen at its last report: only the capture counts.
+            ushort b = capture.Running ? (ushort)(capture.Poll() | (capture.Active ? 0 : ReadPad())) : ReadPad();
             if (ignoreFirstPoll) { prevButtons = b; ignoreFirstPoll = false; return; }
             ushort pressed = (ushort)(b & ~prevButtons);
             prevButtons = b;
@@ -1061,12 +1151,14 @@ namespace TDPal
             {
                 int n = horzHold++;
                 bool fire = n == 0 || (f != null && f.Type == RowType.Slider && n > 12 && (n > 45 || n % 2 == 0));
-                if (fire) Adjust(f, hdir);
+                if (fire) Horizontal(hdir);
                 if (f != null && f.Type == RowType.Slider) adjustUntil = Environment.TickCount + 400;
             }
 
             if ((pressed & Native.XI_A) != 0) PressA(FocusedRow);
-            if ((pressed & Native.XI_B) != 0) { HidePanel(); return; }
+            // B closes when it is let go: the game gets the foreground back with no button held
+            if ((pressed & Native.XI_B) != 0) closeOnRelease = true;
+            if (closeOnRelease && (b & Native.XI_B) == 0) { HidePanel(); return; }
 
             // animations: busy spinner, adjusting thumb settling back
             if (Environment.TickCount - adjustUntil < 100 || AnyBusy()) Invalidate();
@@ -1098,6 +1190,7 @@ namespace TDPal
         {
             if (disposing)
             {
+                capture.Dispose(); // puts the controller back in XInput mode before the app exits
                 padTimer.Dispose();
                 foreach (Font f in new[] { f15sb, f14, f14sb, f13, f13sb, f12, f12sb, f11, f11b, f10b, px11sb }) if (f != null) f.Dispose();
             }

@@ -140,5 +140,45 @@ namespace TDPal
         [DllImport("user32.dll")] internal static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] internal static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
         [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(IntPtr hwnd);
+        [DllImport("user32.dll")] internal static extern bool BringWindowToTop(IntPtr hwnd);
+        [DllImport("user32.dll")] internal static extern bool AttachThreadInput(uint from, uint to, bool attach);
+        [DllImport("kernel32.dll")] internal static extern uint GetCurrentThreadId();
+
+        // Makes a window the foreground window. A background process is normally refused, so the second try
+        // borrows the input state of the thread that owns the current foreground window.
+        internal static bool ForceForeground(IntPtr hwnd)
+        {
+            if (GetForegroundWindow() == hwnd) return true;
+            SetForegroundWindow(hwnd);
+            IntPtr fg = GetForegroundWindow();
+            if (fg == hwnd) return true;
+            uint pid, me = GetCurrentThreadId(), other = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out pid) : 0;
+            bool attached = other != 0 && other != me && AttachThreadInput(me, other, true);
+            try { BringWindowToTop(hwnd); SetForegroundWindow(hwnd); }
+            finally { if (attached) AttachThreadInput(me, other, false); }
+            return GetForegroundWindow() == hwnd;
+        }
+
+        // ---- low-level hooks, raw input, injected input (PadCapture) ----
+        internal delegate IntPtr HookProc(int code, IntPtr wParam, IntPtr lParam);
+        [DllImport("user32.dll", SetLastError = true)] internal static extern IntPtr SetWindowsHookEx(int id, HookProc proc, IntPtr module, uint thread);
+        [DllImport("user32.dll")] internal static extern bool UnhookWindowsHookEx(IntPtr hook);
+        [DllImport("user32.dll")] internal static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr wParam, IntPtr lParam);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] internal static extern IntPtr GetModuleHandle(string name);
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct RAWINPUTDEVICE { public ushort UsagePage, Usage; public uint Flags; public IntPtr Target; }
+
+        [DllImport("user32.dll", SetLastError = true)] internal static extern bool RegisterRawInputDevices(RAWINPUTDEVICE[] devices, uint count, uint size);
+        [DllImport("user32.dll")] internal static extern uint GetRawInputData(IntPtr rawInput, uint command, IntPtr data, ref uint size, uint headerSize);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern uint GetRawInputDeviceInfo(IntPtr device, uint command, System.Text.StringBuilder data, ref uint size);
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public IntPtr dwExtraInfo; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct INPUT { public uint type; public MOUSEINPUT mi; } // type 0 = mouse
+
+        [DllImport("user32.dll", SetLastError = true)] internal static extern uint SendInput(uint count, INPUT[] inputs, int size);
     }
 }

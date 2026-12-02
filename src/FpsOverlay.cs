@@ -79,6 +79,9 @@ namespace TDPal
             }
         }
 
+        static readonly uint ownPid = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+        uint lastPid;
+
         void Tick()
         {
             if (!counter.Running)
@@ -92,6 +95,8 @@ namespace TDPal
                 IntPtr h = Native.GetForegroundWindow();
                 uint pid = 0;
                 if (h != IntPtr.Zero) Native.GetWindowThreadProcessId(h, out pid);
+                // the panel can be the foreground window while it is open: keep counting the game behind it
+                if (pid == ownPid) pid = lastPid; else lastPid = pid;
                 double fps = pid != 0 ? counter.Fps((int)pid) : -1;
                 if (fps < 0) { number = "–"; color = Grey; low = false; }
                 else

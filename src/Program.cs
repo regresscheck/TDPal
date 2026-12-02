@@ -100,6 +100,7 @@ namespace TDPal
             try { Startup.Set(false); } catch { code = 1; }
             try { if (AcerService.TurnedOffByTdpal && AcerService.IsDisabled()) AcerService.SetEnabled(true); } catch { code = 1; }
             try { AppCore.RestoreHardwareDefaults(); } catch { code = 1; }
+            try { using (var pad = new PadVibration()) PadCapture.Recover(pad); } catch { code = 1; } // only after a kill with the panel open
             AppLog.Write("cleanup " + (code == 0 ? "done" : "finished with errors"));
             return code;
         }
