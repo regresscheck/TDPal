@@ -62,7 +62,7 @@ namespace TDPal
             int hz = FrameLimit.RefreshRateHz();
             MaxFps = hz >= 60 && hz <= 300 ? hz / FpsStep * FpsStep : 120;
 
-            LoadQuietFactory();
+            LoadManualX();
             frameLimit.RecordOriginal();
             PredatorSenseOnButton = !AcerService.IsDisabled();
             ShowFpsCounter = Settings.ReadBool("fps_counter", false);
@@ -90,52 +90,25 @@ namespace TDPal
                 case 1: return "Turbo";
                 case 2: return "Quiet";
                 case 3: return "Manual";
-                case Profile.CustomSilent: return "Custom (silent)";
                 default: return "?";
             }
         }
 
-        public static bool HasCustomLimits(int mode) { return mode == 3 || mode == Profile.CustomSilent; }
-
-        // Quiet's factory limits (PL1, X, PL2). "Custom (silent)" writes the user's limits into Quiet, so the
-        // originals are recorded once and written back whenever another mode is chosen and on exit.
-        // Factory values on the tested unit: 30 / 35 / 65 W.
-        int[] quietFactory = { 30, 35, 65 };
-        int manualDefaultX = 30; // Manual's X as found on this unit; PredatorSense never changes it
+        // Only Manual takes the user's limits. Limits written into a preset are stored by the EC but were measured
+        // not to be enforced, so the presets are left alone.
+        public static bool HasCustomLimits(int mode) { return mode == 3; }
 
         // The EC takes three limits per mode. The middle one (X) had no measurable effect when changed, so it is
-        // not a setting: each mode is always written with the X value found on the device.
-        int DefaultX(int mode) { return mode == Profile.CustomSilent ? quietFactory[1] : manualDefaultX; }
+        // not a setting: Manual is always written with the X value found on the device.
+        int manualX = 30; // as found on the tested unit; PredatorSense never changes it
 
-        void LoadQuietFactory()
+        void LoadManualX()
         {
             int mx = Settings.ReadInt("manual_x", -1);
-            if (mx > 0) manualDefaultX = mx;
-            else
-            {
-                int[] m = ec.GetLimits(3);
-                if (m != null && m[1] > 0) manualDefaultX = m[1];
-                Settings.WriteInt("manual_x", manualDefaultX);
-            }
-            int pl1 = Settings.ReadInt("quiet_pl1", -1), x = Settings.ReadInt("quiet_x", -1), pl2 = Settings.ReadInt("quiet_pl2", -1);
-            if (pl1 > 0 && x > 0 && pl2 > 0) { quietFactory = new[] { pl1, x, pl2 }; return; }
-            int[] l = ec.GetLimits(2);
-            // Only trust a live reading that looks like a stock preset (PL2 above PL1); otherwise keep the measured defaults.
-            if (l != null && l[2] > l[0]) quietFactory = l;
-            Settings.WriteInt("quiet_pl1", quietFactory[0]);
-            Settings.WriteInt("quiet_x", quietFactory[1]);
-            Settings.WriteInt("quiet_pl2", quietFactory[2]);
-        }
-
-        // Caller holds applyGate.
-        void RestoreQuietIfChanged()
-        {
-            int[] q = ec.GetLimits(2);
-            if (q != null && (q[0] != quietFactory[0] || q[1] != quietFactory[1] || q[2] != quietFactory[2]))
-            {
-                AppLog.Write("restore Quiet factory limits " + quietFactory[0] + "/" + quietFactory[1] + "/" + quietFactory[2] + " (was " + q[0] + "/" + q[1] + "/" + q[2] + ")");
-                ec.SetLimits(2, quietFactory[0], quietFactory[1], quietFactory[2]);
-            }
+            if (mx > 0) { manualX = mx; return; }
+            int[] m = ec.GetLimits(3);
+            if (m != null && m[1] > 0) manualX = m[1];
+            Settings.WriteInt("manual_x", manualX);
         }
 
         public static string FanModeName(int m)
@@ -228,7 +201,7 @@ namespace TDPal
 
         Profile Sanitize(Profile p)
         {
-            if (p.Mode < 0 || p.Mode > Profile.CustomSilent) p.Mode = 2;
+            if (p.Mode < 0 || p.Mode > 3) p.Mode = 2; // also the removed mode 4 (Quiet with custom limits) of 0.1.0
             p.Pl1 = Clamp(p.Pl1, MinPl1, MaxPl1);
             p.Pl2 = Clamp(p.Pl2, p.Pl1, MaxPl2);
             if (p.FanMode < Fans.Auto || p.FanMode > Fans.Custom) p.FanMode = Fans.Auto;
@@ -272,20 +245,8 @@ namespace TDPal
                     string error = null;
                     if (EcOk)
                     {
-                        byte ecMode = (byte)p.Mode;
-                        int x = DefaultX(p.Mode);
-                        if (p.Mode == 3)
-                        {
-                            if (!ec.SetLimits(3, p.Pl1, x, Math.Max(p.Pl1, p.Pl2))) error = "TDP write failed";
-                        }
-                        if (p.Mode == Profile.CustomSilent)
-                        {
-                            // Quiet with the user's limits: unlike Manual, Quiet lets custom fans stop.
-                            ecMode = 2;
-                            if (!ec.SetLimits(2, p.Pl1, x, Math.Max(p.Pl1, p.Pl2))) error = "TDP write failed";
-                        }
-                        else RestoreQuietIfChanged();
-                        if (!ec.SetMode(ecMode)) error = "mode write failed";
+                        if (p.Mode == 3 && !ec.SetLimits(3, p.Pl1, manualX, Math.Max(p.Pl1, p.Pl2))) error = "TDP write failed";
+                        if (!ec.SetMode((byte)p.Mode)) error = "mode write failed";
                     }
                     if (FansOk)
                     {
@@ -299,8 +260,8 @@ namespace TDPal
                     }
                     if (FrameLimitOk && !frameLimit.Set(p.FpsCap)) error = "FPS cap write failed";
                     LastError = error;
-                    AppLog.Write("apply " + ModeName(p.Mode) + " " + p.Pl1 + "/" + DefaultX(p.Mode) + "/" + Math.Max(p.Pl1, p.Pl2) +
-                        " W, fans " + FanModeName(guard ? Fans.Auto : p.FanMode) + (error != null ? " - " + error : "") + "; EC now " + DescribeEc());
+                    AppLog.Write("apply " + ModeName(p.Mode) + (p.Mode == 3 ? " " + p.Pl1 + "/" + manualX + "/" + Math.Max(p.Pl1, p.Pl2) + " W" : "") +
+                        ", fans " + FanModeName(guard ? Fans.Auto : p.FanMode) + (error != null ? " - " + error : "") + "; EC now " + DescribeEc());
                 }
                 catch (Exception ex) { LastError = ex.Message; AppLog.Write("apply failed: " + ex.Message); }
             }
@@ -309,14 +270,13 @@ namespace TDPal
         string DescribeEc()
         {
             int m = ec.GetMode();
-            int[] q = ec.GetLimits(2), man = ec.GetLimits(3);
-            return "mode " + m + ", Quiet " + (q == null ? "?" : q[0] + "/" + q[1] + "/" + q[2]) +
-                ", Manual " + (man == null ? "?" : man[0] + "/" + man[1] + "/" + man[2]);
+            int[] man = ec.GetLimits(3);
+            return "mode " + m + ", Manual " + (man == null ? "?" : man[0] + "/" + man[1] + "/" + man[2]);
         }
 
-        // Something outside the app (seen right after start-up, and possible after standby) can put Quiet back to its
-        // factory limits or change the mode. Every few seconds the EC is compared with the profile, and the profile
-        // is written again if they differ (at most every 10 s). Each case is logged.
+        // Something outside the app (Acer's service; possibly standby) can change the mode or reset Manual's limits.
+        // Every few seconds the EC is compared with the profile, and the profile is written again if they differ
+        // (at most every 10 s). Each case is logged.
         int verifyTick;
         int verifying;
         DateTime lastReassert = DateTime.MinValue;
@@ -333,18 +293,17 @@ namespace TDPal
                     if (!Monitor.TryEnter(applyGate)) return; // an apply is running
                     try
                     {
-                        int expectedMode = p.Mode == Profile.CustomSilent ? 2 : p.Mode;
                         int m = ec.GetMode();
                         if (m < 0) return;
                         string diff = null;
-                        if (m != expectedMode) diff = "mode " + m + " instead of " + expectedMode;
-                        else if (HasCustomLimits(p.Mode))
+                        if (m != p.Mode) diff = "mode " + m + " instead of " + p.Mode;
+                        else if (p.Mode == 3)
                         {
-                            int[] l = ec.GetLimits((byte)expectedMode);
+                            int[] l = ec.GetLimits(3);
                             if (l == null) return;
-                            int x = DefaultX(p.Mode), pl2 = Math.Max(p.Pl1, p.Pl2);
-                            if (l[0] != p.Pl1 || l[1] != x || l[2] != pl2)
-                                diff = "limits " + l[0] + "/" + l[1] + "/" + l[2] + " instead of " + p.Pl1 + "/" + x + "/" + pl2;
+                            int pl2 = Math.Max(p.Pl1, p.Pl2);
+                            if (l[0] != p.Pl1 || l[1] != manualX || l[2] != pl2)
+                                diff = "limits " + l[0] + "/" + l[1] + "/" + l[2] + " instead of " + p.Pl1 + "/" + manualX + "/" + pl2;
                         }
                         if (diff == null) return;
                         if (DateTime.UtcNow < lastReassert.AddSeconds(10)) { AppLog.Write("EC changed outside the app (" + diff + "); waiting before re-applying"); return; }
@@ -503,9 +462,8 @@ namespace TDPal
             RaiseChanged();
         }
 
-        // On exit: fans back to Auto so nothing is left at a custom (possibly 0 %) speed, Quiet back to its
-        // factory limits so the presets behave normally without this app, and the driver's FPS cap back to
-        // what it was before the app first ran.
+        // On exit: fans back to Auto so nothing is left at a custom (possibly 0 %) speed, and the driver's FPS cap
+        // back to what it was before the app first ran. The power mode stays as it is.
         public void Dispose()
         {
             applyTimer.Stop(); guardTimer.Stop();
@@ -513,7 +471,6 @@ namespace TDPal
             lock (applyGate)
             {
                 try { if (FansOk) fans.SetMode(Fans.Auto); } catch { }
-                try { if (EcOk) RestoreQuietIfChanged(); } catch { }
                 try { frameLimit.RestoreOriginal(); } catch { }
             }
             if (vibTimer != null && vibTimer.Enabled) { vibTimer.Stop(); lock (vibGate) pad.Write(VibLeft, VibRight, MotorType); } // pending change
@@ -527,21 +484,6 @@ namespace TDPal
         public static void RestoreHardwareDefaults()
         {
             try { var f = new Fans(); if (f.Available) f.SetMode(Fans.Auto); } catch { }
-            try
-            {
-                int pl1 = Settings.ReadInt("quiet_pl1", -1), x = Settings.ReadInt("quiet_x", -1), pl2 = Settings.ReadInt("quiet_pl2", -1);
-                if (pl1 > 0 && x > 0 && pl2 > 0)
-                    using (var e = new EcHid())
-                    {
-                        int[] q = e.IsOpen ? e.GetLimits(2) : null;
-                        if (q != null && (q[0] != pl1 || q[1] != x || q[2] != pl2))
-                        {
-                            AppLog.Write("cleanup: restore Quiet factory limits " + pl1 + "/" + x + "/" + pl2 + " (was " + q[0] + "/" + q[1] + "/" + q[2] + ")");
-                            e.SetLimits(2, pl1, x, pl2);
-                        }
-                    }
-            }
-            catch { }
             try { using (var fl = new FrameLimit()) fl.RestoreOriginal(); } catch { }
         }
     }

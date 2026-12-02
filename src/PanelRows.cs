@@ -93,9 +93,9 @@ namespace TDPal
 
     internal sealed class PanelModel
     {
-        static readonly int[] ModeValues = { 2, 0, 1, 3, Profile.CustomSilent };
-        static readonly string[] ModeLabels = { "Quiet", "Balanced", "Turbo", "Manual", "Silent" };
-        static readonly string[] ModeHints = { "Quietest preset", "Preset", "Fastest preset", "Your power limits", "Quiet + your power limits" };
+        static readonly int[] ModeValues = { 2, 0, 1, 3 };
+        static readonly string[] ModeLabels = { "Quiet", "Balanced", "Turbo", "Manual" };
+        static readonly string[] ModeHints = { "Quietest preset", "Preset", "Fastest preset", "Your power limits" };
         static readonly int[] FanValues = { Fans.Auto, Fans.Max, Fans.Custom };
         static readonly string[] FanLabels = { "Auto", "Max", "Custom" };
 
@@ -151,7 +151,7 @@ namespace TDPal
                 power.Rows.Add(PercentRow("p.fan2", "Fan 2", delegate { return P.Fan2; }, delegate(int v) { Update(p => p.Fan2 = v); }, FansEnabled));
             }
             if (guard) power.Rows.Add(Note("Locked to Auto while the guard is on.", Level.Warn));
-            else if (P.Mode == 3 && P.FanMode == Fans.Custom) power.Rows.Add(Note("Manual keeps fans ≥ ~3000 rpm", Level.Normal));
+            else if (P.Mode == 3 && P.FanMode == Fans.Custom) power.Rows.Add(Note("In Manual the fans run above ~42 °C", Level.Normal));
             tabs.Add(power);
 
             var display = new Tab("Display", true);

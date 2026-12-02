@@ -31,11 +31,11 @@ The version comes from `VERSION`. Releases are built by GitHub Actions; see [REL
 
 ## Behaviour
 
-- **Custom (silent)** writes your limits into Quiet's preset, because Quiet lets the fans stop and Manual keeps them near 3,000 rpm. Quiet's factory limits (recorded on first start) are written back when you pick another mode, on exit and on uninstall.
-- **Drift check:** every ~6 s the EC's mode and limits are compared with the profile and re-applied if something else changed them (seen after standby).
+- **Power limits** apply in Manual only. Limits written into a preset (tried with Quiet, whose fans can stop) are stored and read back by the EC but were measured not to be enforced, so TDPal leaves the presets alone. In Manual the fans start at about 42 °C whatever the fan setting.
+- **Drift check:** every ~6 s the EC's mode and Manual's limits are compared with the profile and re-applied if something else changed them (Acer's service does this).
 - **Fan guard:** with custom fan speeds, fans go to Auto at 65 °C on Acer's CPU sensor and back at 55 °C (or above 15 W CPU power when there is no temperature).
 - **Limits:** PL1 8–40 W, PL2 at least PL1, up to 65 W.
-- **Exit** sets fans to Auto, restores Quiet's limits and the FPS cap from before TDPal first ran. Killing the process skips this; uninstalling still does it.
+- **Exit** sets fans to Auto and restores the FPS cap from before TDPal first ran; the power mode stays. Killing the process skips this; uninstalling still does it.
 - **Game input while open** (System tab): XInput can't be withheld from a game, so there are three levels.
   - *Shared:* the panel never takes focus and the game gets every press too.
   - *Focus:* the panel takes the foreground while it is open and hands it back on close. Games that ignore the controller in the background stop reacting; some keep reading it, and exclusive-fullscreen games minimize.
@@ -50,7 +50,7 @@ Used by the installer. The exe always runs as administrator.
 | Switch | What it does |
 |---|---|
 | `--exit` | Ask the running TDPal to exit normally; exit code 1 if it is still running after 20 s |
-| `--cleanup` | `--exit`, remove the sign-in task, turn Acer's service back on if TDPal turned it off, reset fans, Quiet's limits and the FPS cap |
+| `--cleanup` | `--exit`, remove the sign-in task, turn Acer's service back on if TDPal turned it off, reset fans and the FPS cap |
 | `--startup on` / `off` | Create or remove the sign-in task |
 | `--check-device` | Exit code 0 on an Acer Predator Atlas 8 |
 

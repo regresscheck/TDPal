@@ -13,13 +13,13 @@ namespace TDPal
     internal static class Program
     {
         // Set by "TDPal.exe --exit" (the installer, before upgrading or uninstalling) to make the running
-        // instance exit normally, so fans, Quiet's limits and the FPS cap are put back.
+        // instance exit normally, so fans and the FPS cap are put back.
         internal const string ExitEventName = @"Global\TDPal.Exit";
 
         // Command line (all used by the installer; the exe always runs as administrator):
         //   --exit            ask a running TDPal to exit and wait for it (exit code 1 if it is still running after 20 s)
         //   --cleanup         --exit, then remove the logon task, turn Acer's service back on if TDPal turned it off,
-        //                     and reset fans, Quiet's limits and the FPS cap (for uninstall)
+        //                     and reset fans and the FPS cap (for uninstall)
         //   --startup on|off  create or remove the "Start with Windows" logon task
         //   --check-device    exit code 0 on an Acer Predator Atlas 8, 1 otherwise
         [STAThread]

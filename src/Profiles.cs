@@ -6,10 +6,9 @@ namespace TDPal
 {
     internal sealed class Profile
     {
-        public const int CustomSilent = 4;
-        public int Mode = 2;      // 0 Balanced, 1 Turbo, 2 Quiet, 3 Manual, 4 Custom (silent) = Quiet with these limits
-        public int Pl1 = 15;      // watts (Manual and Custom silent)
-        public int Pl2 = 20;      // watts (Manual and Custom silent)
+        public int Mode = 2;      // 0 Balanced, 1 Turbo, 2 Quiet, 3 Manual
+        public int Pl1 = 15;      // watts (Manual only)
+        public int Pl2 = 20;      // watts (Manual only)
         public int FanMode = Fans.Auto;
         public int Fan1 = 30;     // percent (Custom only)
         public int Fan2 = 30;
