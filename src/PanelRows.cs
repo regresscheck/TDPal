@@ -171,8 +171,8 @@ namespace TDPal
             {
                 var rumble = new Tab("Rumble", false);
                 rumble.Rows.Add(Section("Intensity", AllGames));
-                rumble.Rows.Add(MotorRow("r.left", "Strong motor", "Left grip", true));
-                rumble.Rows.Add(MotorRow("r.right", "Light motor", "Right grip", false));
+                rumble.Rows.Add(MotorRow("r.left", "Left grip", true));
+                rumble.Rows.Add(MotorRow("r.right", "Right grip", false));
                 rumble.Rows.Add(Note("The controller buzzes briefly after each change. A repeats the test.", Level.Normal));
                 rumble.Rows.Add(Section("Feel", null));
                 rumble.Rows.Add(new Row
@@ -350,14 +350,14 @@ namespace TDPal
             };
         }
 
-        Row MotorRow(string id, string label, string sub, bool left)
+        // The controller only calls its two motors left and right; whether they differ in strength is not known.
+        Row MotorRow(string id, string label, bool left)
         {
             Row r = PercentRow(id, label,
                 delegate { return left ? core.VibLeft : core.VibRight; },
                 delegate(int v) { core.SetVibration(left ? v : core.VibLeft, left ? core.VibRight : v, core.MotorType); },
                 null);
             r.Prominent = true;
-            r.Sub = delegate { return sub; };
             r.A = core.TestVibration;
             r.AName = delegate { return "Test buzz"; };
             return r;

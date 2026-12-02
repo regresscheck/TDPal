@@ -160,7 +160,7 @@ namespace TDPal
             }
         }
 
-        // A short buzz through XInput so the new setting can be felt: strong (left) motor, then light (right) motor.
+        // A short buzz through XInput so the new setting can be felt: left motor, then right motor.
         public static void TestBuzz()
         {
             int user = -1;
