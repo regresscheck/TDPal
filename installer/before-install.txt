@@ -1,0 +1,15 @@
+TDPal is a quick-settings app for the Acer Predator Atlas 8. It is made only for that device: setup and the app refuse to run on other PCs.
+
+What TDPal changes on your PC
+
+- Power and performance: while it runs, TDPal writes your chosen operating mode and power limits (PL1/PL2) to the device's embedded controller. "Custom (silent)" stores your limits in the Quiet preset; Quiet's factory limits are put back when you choose another mode, when TDPal exits and when you uninstall it.
+- Fans: TDPal can set the fans to Max or to fixed speeds. A temperature guard switches them back to Auto if the device gets hot. Exiting or uninstalling TDPal sets them back to Auto.
+- FPS cap: TDPal sets the Intel graphics driver's frame-rate limit. The cap you had before TDPal first ran is put back when it exits or is uninstalled.
+- Controller vibration: changes you make to the rumble settings are saved in the controller itself, like PredatorSense does.
+- Acer's service: only if you untick "PredatorSense on Predator button", TDPal disables Acer's AASHHSvc service so PredatorSense no longer opens on the button. Ticking it again, or uninstalling TDPal, turns the service back on.
+- Start with Windows (optional, you can untick it on a later page): a scheduled task that starts TDPal with administrator rights when you sign in, so there is no prompt each time. Uninstalling removes it.
+- Settings and a log are kept in %LOCALAPPDATA%\TDPal. Uninstalling asks whether to delete them.
+
+TDPal does not connect to the internet and does not send any data anywhere.
+
+Uninstall it from Settings > Apps > Installed apps.

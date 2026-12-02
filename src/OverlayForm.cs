@@ -1,0 +1,1070 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
+using System.Windows.Forms;
+
+namespace TDPal
+{
+    // The quick-settings panel. 440 x 576 logical px, docked 12 px
+    // from the right edge. Status header, LB/RB tabs, a scrolling list of rows from PanelModel, and a footer that
+    // names what the controller buttons do on the focused row. Everything is drawn in logical px under a scale
+    // transform, so the design's token values are used as they are.
+    // Controller (XInput): up/down move, left/right change, A = the row's action, B closes, LB/RB switch tabs.
+    // Touch/mouse: tap tabs and rows, drag sliders, drag the list to scroll, tap outside to close.
+    internal sealed class OverlayForm : Form
+    {
+        // ---- design tokens ----
+        static readonly Color Surface = Hex(0x0F1215), SurfaceInset = Hex(0x171B20), Control = Hex(0x232A31),
+            Track = Hex(0x323B45), ControlStrong = Hex(0x3A444E), Line = Hex(0x2C343C), LineStrong = Hex(0x56626E),
+            Text1 = Hex(0xF2F5F7), Selected = Hex(0xE8ECF0), FillC = Hex(0xC9D2DB), Text2 = Hex(0xAEB8C2),
+            Text3 = Hex(0x8A96A3), TextDis = Hex(0x5F6B77), Accent = Hex(0x8DB4FF), FocusFill = Hex(0x1C2742),
+            Ok = Hex(0x5BE37D), WarnC = Hex(0xFFB84D), WarnBg = Hex(0x3A2C10), WarnOn = Hex(0xFFC870),
+            Err = Hex(0xFF7A7A), ErrBg = Hex(0x431C1F), ErrOn = Hex(0xFF9C9C), OnAccent = Hex(0x0F1215);
+        const float W = 440, EdgeGap = 12;
+
+        static Color Hex(int rgb) { return Color.FromArgb(255, (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255); }
+
+        readonly AppCore core;
+        readonly PanelModel model;
+        readonly Timer padTimer = new Timer();
+        readonly float s; // DPI scale
+        float H = 576;
+
+        readonly Font f15sb, f14, f14sb, f13, f13sb, f12, f12sb, f11, f11b, f10b;
+        static readonly StringFormat Typo = MakeTypo();
+
+        List<Tab> tabs = new List<Tab>();
+        string tabName = "Quick";
+        readonly Dictionary<string, string> focusByTab = new Dictionary<string, string>();
+        float bodyTop, bodyBottom, tabsTop, scrollY, contentH;
+        readonly List<KeyValuePair<RectangleF, string>> tabHits = new List<KeyValuePair<RectangleF, string>>();
+
+        // input state
+        ushort prevButtons;
+        bool ignoreFirstPoll;
+        int vertHold, horzHold;
+        int adjustUntil;              // "adjusting" look (big thumb, value plate) until this tick
+        bool prevMouseDown;
+        Row dragRow;                  // slider being dragged by touch/mouse
+        bool dragDecided, dragScroll;
+        PointF dragStart;
+        float dragStartScroll;
+
+        public OverlayForm(AppCore core)
+        {
+            this.core = core;
+            model = new PanelModel(core);
+            using (Graphics g = CreateGraphics()) s = g.DpiX / 96f;
+
+            f15sb = Px("Segoe UI Semibold", 15, FontStyle.Regular);
+            f14 = Px("Segoe UI", 14, FontStyle.Regular);
+            f14sb = Px("Segoe UI Semibold", 14, FontStyle.Regular);
+            f13 = Px("Segoe UI", 13, FontStyle.Regular);
+            f13sb = Px("Segoe UI Semibold", 13, FontStyle.Regular);
+            f12 = Px("Segoe UI", 12, FontStyle.Regular);
+            f12sb = Px("Segoe UI Semibold", 12, FontStyle.Regular);
+            f11 = Px("Segoe UI", 11, FontStyle.Regular);
+            f11b = Px("Segoe UI", 11, FontStyle.Bold);
+            f10b = Px("Segoe UI", 10, FontStyle.Bold);
+
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            ShowInTaskbar = false;
+            TopMost = true;
+            DoubleBuffered = true;
+            BackColor = Surface;
+            Opacity = 0.97;
+            Text = "TDPal";
+
+            padTimer.Interval = 33;
+            padTimer.Tick += PadTick;
+            core.Changed += delegate { if (IsHandleCreated) BeginInvoke((MethodInvoker)Rebuild); };
+            Rebuild();
+        }
+
+        static Font Px(string family, float size, FontStyle style) { return new Font(family, size, style, GraphicsUnit.Pixel); }
+
+        static StringFormat MakeTypo()
+        {
+            var f = (StringFormat)StringFormat.GenericTypographic.Clone();
+            f.FormatFlags |= StringFormatFlags.MeasureTrailingSpaces | StringFormatFlags.NoWrap;
+            return f;
+        }
+
+        // The panel never takes focus: many games minimize (or pause) when they lose focus. Input comes from
+        // XInput polling and from touch/mouse, which do not need focus.
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= 0x80 | 0x8 | 0x08000000; // WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE
+                return cp;
+            }
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override void WndProc(ref Message m)
+        {
+            const int WM_MOUSEACTIVATE = 0x0021, MA_NOACTIVATE = 3;
+            if (m.Msg == WM_MOUSEACTIVATE) { m.Result = (IntPtr)MA_NOACTIVATE; return; }
+            base.WndProc(ref m);
+        }
+
+        // ================= show / hide =================
+
+        // When a tap outside last closed the panel. (Was an int TickCount starting at int.MinValue: the subtraction
+        // overflowed to a negative number, so the panel never opened.)
+        DateTime outsideHideAt = DateTime.MinValue;
+
+        // The tray icon's own click comes after the press that already closed the panel as a tap outside it.
+        public void Toggle()
+        {
+            if (Visible) HidePanel();
+            else if ((DateTime.UtcNow - outsideHideAt).TotalMilliseconds > 400) ShowPanel();
+        }
+
+        public void ShowPanel()
+        {
+            core.RefreshPredatorSenseState();
+            core.RefreshVibration(); // pick up changes made in PredatorSense
+            Rebuild();
+            PlaceOnScreen();
+            Show();
+            TopMost = true;
+            ignoreFirstPoll = true; // ignore buttons already held (e.g. the press that opened the panel)
+            prevMouseDown = true;
+            padTimer.Start();
+        }
+
+        public void HidePanel()
+        {
+            padTimer.Stop();
+            dragRow = null;
+            Hide();
+        }
+
+        void PlaceOnScreen()
+        {
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            float maxH = wa.Height / s - 2 * EdgeGap;
+            float h = Math.Min(576, maxH);
+            var size = new Size((int)Math.Round(W * s), (int)Math.Round(h * s));
+            if (size != Size || Region == null)
+            {
+                Size = size;
+                H = h;
+                Region old = Region;
+                using (GraphicsPath p = Round(new RectangleF(0, 0, Width, Height), 16 * s)) Region = new Region(p);
+                if (old != null) old.Dispose();
+                LayoutRows();
+            }
+            Location = new Point(wa.Right - Width - (int)(EdgeGap * s), wa.Top + Math.Max((int)(EdgeGap * s), (wa.Height - Height) / 2));
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; HidePanel(); return; }
+            base.OnFormClosing(e);
+        }
+
+        // ================= model / layout =================
+
+        Tab CurrentTab
+        {
+            get
+            {
+                foreach (Tab t in tabs) if (t.Name == tabName) return t;
+                return tabs[0];
+            }
+        }
+
+        Row FocusedRow
+        {
+            get
+            {
+                Tab t = CurrentTab;
+                string id;
+                if (!focusByTab.TryGetValue(t.Name, out id)) return null;
+                foreach (Row r in t.Rows) if (r.Id == id) return r;
+                return null;
+            }
+        }
+
+        void Rebuild()
+        {
+            Row before = tabs.Count > 0 ? FocusedRow : null; // no tabs yet on the first build
+            int beforeIndex = before == null ? -1 : CurrentTab.Rows.IndexOf(before);
+            tabs = model.Build();
+            if (CurrentTab.Name != tabName) tabName = CurrentTab.Name; // e.g. the Rumble tab went away
+            LayoutRows();
+            // keep focus on the same row; if it vanished or got disabled, take the next usable row below, else above
+            Row f = FocusedRow;
+            if (f == null || !f.Focusable) FocusNear(beforeIndex);
+            Invalidate();
+        }
+
+        void FocusNear(int index)
+        {
+            List<Row> rows = CurrentTab.Rows;
+            Row pick = null;
+            for (int i = Math.Max(0, index); i < rows.Count && pick == null; i++) if (rows[i].Focusable) pick = rows[i];
+            for (int i = Math.Min(rows.Count - 1, index); i >= 0 && pick == null; i--) if (rows[i].Focusable) pick = rows[i];
+            if (pick != null) focusByTab[CurrentTab.Name] = pick.Id; else focusByTab.Remove(CurrentTab.Name);
+            EnsureVisible();
+        }
+
+        List<string> Banners(out List<Level> levels)
+        {
+            var text = new List<string>(); levels = new List<Level>();
+            if (!core.EcOk) { text.Add("EC not found · power and fan controls are off"); levels.Add(Level.Error); }
+            if (core.LastError != null && text.Count < 2) { text.Add("error: " + core.LastError); levels.Add(Level.Error); }
+            if (core.FanGuardActive && text.Count < 2) { text.Add("Fan guard on · fans forced to Auto because it's hot"); levels.Add(Level.Warn); }
+            return text;
+        }
+
+        void LayoutRows()
+        {
+            List<Level> lv;
+            int banners = Banners(out lv).Count;
+            tabsTop = 8 + 40 + 48 + banners * 28 + 4;
+            bodyTop = tabsTop + 40 + 1 + 4;
+            bodyBottom = H - 28 - 4;
+            float y = 0;
+            using (var bmp = new Bitmap(1, 1))
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                foreach (Row r in CurrentTab.Rows)
+                {
+                    r.Y = y;
+                    r.H = r.NaturalHeight;
+                    if (r.Type == RowType.Note)
+                    {
+                        SizeF sz = g.MeasureString(r.Label, f12, (int)(424 - 24 - 18), StringFormat.GenericTypographic);
+                        r.H = Math.Max(24, (float)Math.Ceiling(sz.Height) + 8);
+                    }
+                    y += r.H;
+                }
+            }
+            contentH = y;
+            ClampScroll();
+        }
+
+        void ClampScroll()
+        {
+            float view = bodyBottom - bodyTop;
+            scrollY = Math.Max(0, Math.Min(scrollY, Math.Max(0, contentH - view)));
+        }
+
+        // Scroll by whole rows so the focused row and one neighbour are visible.
+        void EnsureVisible()
+        {
+            Row f = FocusedRow;
+            if (f == null) { ClampScroll(); return; }
+            List<Row> rows = CurrentTab.Rows;
+            int i = rows.IndexOf(f);
+            float view = bodyBottom - bodyTop;
+            float top = i > 0 ? rows[i - 1].Y : 0;
+            float bottom = i < rows.Count - 1 ? rows[i + 1].Y + rows[i + 1].H : f.Y + f.H;
+            if (top < scrollY) scrollY = top;
+            else if (bottom > scrollY + view) scrollY = bottom - view;
+            ClampScroll();
+        }
+
+        // ================= actions =================
+
+        void MoveFocus(int dir)
+        {
+            List<Row> rows = CurrentTab.Rows;
+            var usable = new List<Row>();
+            foreach (Row r in rows) if (r.Focusable) usable.Add(r);
+            if (usable.Count == 0) return;
+            Row f = FocusedRow;
+            int i = f == null ? (dir > 0 ? -1 : 0) : usable.IndexOf(f);
+            i = (i + dir + usable.Count) % usable.Count; // wraps (the profile chip joins this loop once profiles exist)
+            focusByTab[CurrentTab.Name] = usable[i].Id;
+            EnsureVisible();
+            Invalidate();
+        }
+
+        void SwitchTab(int dir)
+        {
+            int i = tabs.IndexOf(CurrentTab);
+            i = (i + dir + tabs.Count) % tabs.Count;
+            tabName = tabs[i].Name;
+            scrollY = 0;
+            LayoutRows();
+            Row f = FocusedRow;
+            if (f == null || !f.Focusable) FocusNear(0); else EnsureVisible();
+            Invalidate();
+        }
+
+        static int SliderPositions(Row r) { return r.OffEnd ? r.Max + r.Step : r.Max; }
+
+        int SliderValue(Row r)
+        {
+            int v = r.Get();
+            return r.OffEnd && v == 0 ? r.Max + r.Step : v;
+        }
+
+        void Adjust(Row r, int dir)
+        {
+            if (r == null || !r.IsEnabled || r.Locked) return;
+            switch (r.Type)
+            {
+                case RowType.Slider:
+                {
+                    int v = SliderValue(r) + dir * r.Step;
+                    int lo = r.Floor != null ? Math.Max(r.Min, r.Floor()) : r.Min;
+                    v = Math.Max(lo, Math.Min(SliderPositions(r), v));
+                    r.Set(v);
+                    adjustUntil = Environment.TickCount + 400;
+                    break;
+                }
+                case RowType.Segment:
+                {
+                    int i = r.Selected() + dir; // stops at both ends
+                    if (i >= 0 && i < r.Options.Length) r.Select(i);
+                    break;
+                }
+                case RowType.Toggle:
+                    if (r.Busy == null || !r.Busy()) r.SetOn(dir > 0);
+                    break;
+            }
+            Invalidate();
+        }
+
+        void PressA(Row r)
+        {
+            if (r == null || !r.IsEnabled) return;
+            if (r.Type == RowType.Toggle)
+            {
+                if (r.Busy == null || !r.Busy()) r.SetOn(!r.On());
+            }
+            else if (r.A != null) r.A();
+            Invalidate();
+        }
+
+        string ANameFor(Row r)
+        {
+            if (r == null || !r.IsEnabled) return null;
+            if (r.Type == RowType.Toggle) return r.Busy != null && r.Busy() ? null : "Toggle";
+            if (r.Type == RowType.Action) return r.Button;
+            return r.AName != null ? r.AName() : null;
+        }
+
+        // ================= painting =================
+
+        static GraphicsPath Round(RectangleF r, float radius)
+        {
+            var path = new GraphicsPath();
+            float d = Math.Min(radius * 2, Math.Min(r.Width, r.Height));
+            if (d <= 0) { path.AddRectangle(r); return path; }
+            path.AddArc(r.X, r.Y, d, d, 180, 90);
+            path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+
+        static void Fill(Graphics g, Color c, RectangleF r, float radius)
+        {
+            using (var b = new SolidBrush(c))
+            using (GraphicsPath p = Round(r, radius)) g.FillPath(b, p);
+        }
+
+        static void Stroke(Graphics g, Color c, RectangleF r, float radius, float width)
+        {
+            using (var pen = new Pen(c, width))
+            using (GraphicsPath p = Round(r, radius)) g.DrawPath(pen, p);
+        }
+
+        static float TextW(Graphics g, string t, Font f) { return string.IsNullOrEmpty(t) ? 0 : g.MeasureString(t, f, PointF.Empty, Typo).Width; }
+
+        // Draws one line of text; h = horizontal alignment inside r, vertically centred.
+        static void Txt(Graphics g, string t, Font f, Color c, RectangleF r, StringAlignment h)
+        {
+            if (string.IsNullOrEmpty(t)) return;
+            using (var b = new SolidBrush(c))
+            using (var sf = (StringFormat)Typo.Clone())
+            {
+                sf.Alignment = h; sf.LineAlignment = StringAlignment.Center; sf.Trimming = StringTrimming.EllipsisCharacter;
+                g.DrawString(t, f, b, r, sf);
+            }
+        }
+
+        // Letter-spaced text (section headers, word mark). Returns the drawn width.
+        static float Tracked(Graphics g, string t, Font f, Color c, float x, float yMid, float tracking)
+        {
+            float start = x, h = f.GetHeight(g);
+            using (var b = new SolidBrush(c))
+                foreach (char ch in t)
+                {
+                    string cs = ch.ToString();
+                    g.DrawString(cs, f, b, x, yMid - h / 2, Typo);
+                    x += TextW(g, cs, f) + tracking;
+                }
+            return x - start - tracking;
+        }
+
+        static float TrackedW(Graphics g, string t, Font f, float tracking)
+        {
+            float w = 0;
+            foreach (char ch in t) w += TextW(g, ch.ToString(), f) + tracking;
+            return Math.Max(0, w - tracking);
+        }
+
+        float KeyCap(Graphics g, string key, float x, float yMid)
+        {
+            float w = Math.Max(22, TextW(g, key, f10b) + 8);
+            var r = new RectangleF(x, yMid - 9, w, 18);
+            Stroke(g, LineStrong, new RectangleF(r.X + .5f, r.Y + .5f, r.Width - 1, r.Height - 1), 5, 1);
+            Txt(g, key, f10b, FillC, r, StringAlignment.Center);
+            return w;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.ScaleTransform(s, s);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            g.Clear(Surface);
+            Stroke(g, Line, new RectangleF(.5f, .5f, W - 1, H - 1), 16, 1);
+
+            PaintHeader(g);
+            PaintTabs(g);
+
+            GraphicsState st = g.Save();
+            g.SetClip(new RectangleF(0, bodyTop - 4, W, bodyBottom - bodyTop + 8));
+            Row focused = FocusedRow;
+            foreach (Row r in CurrentTab.Rows)
+            {
+                float y = bodyTop + r.Y - scrollY;
+                if (y + r.H < bodyTop - 4 || y > bodyBottom + 4) continue;
+                PaintRow(g, r, new RectangleF(8, y, 424, r.H), r == focused);
+            }
+            g.Restore(st);
+            float view = bodyBottom - bodyTop;
+            if (contentH > view + 0.5f)
+            {
+                float th = Math.Max(24, view * view / contentH);
+                float ty = bodyTop + (view - th) * (scrollY / (contentH - view));
+                Fill(g, LineStrong, new RectangleF(W - 5, ty, 3, th), 1.5f);
+            }
+            PaintFooter(g, focused);
+        }
+
+        void PaintHeader(Graphics g)
+        {
+            // profile chip
+            float chipW = 8 + 18 + 8 + Math.Max(TextW(g, "Profile", f11), TextW(g, model.ProfileName, f14sb)) + 10;
+            var chip = new RectangleF(8, 8, Math.Min(220, chipW), 36);
+            Fill(g, Hex(0x1A1F24), chip, 10);
+            Stroke(g, ControlStrong, new RectangleF(chip.X + .5f, chip.Y + .5f, chip.Width - 1, chip.Height - 1), 10, 1);
+            GameIcon(g, chip.X + 10, chip.Y + 9, Text2);
+            Txt(g, "Profile", f11, Text2, new RectangleF(chip.X + 36, chip.Y + 4, chip.Width - 40, 13), StringAlignment.Near);
+            Txt(g, model.ProfileName, f14sb, Text1, new RectangleF(chip.X + 36, chip.Y + 17, chip.Width - 40, 17), StringAlignment.Near);
+
+            // battery
+            float right = W - 8 - 6;
+            if (core.BatteryKnown)
+            {
+                int pct = core.BatteryPercent;
+                BatteryIcon(g, right - 26, 8 + 11, pct, core.OnAc);
+                string big = pct >= 0 ? pct + "%" : "–";
+                string left = core.TimeLeft();
+                string small = (core.RemainingMwh / 1000.0).ToString("0.0") + " Wh · " +
+                    (core.OnAc ? "on charger" : left != null ? left + " left" : "measuring");
+                float tx = right - 26 - 8;
+                Txt(g, big, f15sb, Text1, new RectangleF(tx - 200, 8 + 1, 200, 18), StringAlignment.Far);
+                Txt(g, small, f11, Text2, new RectangleF(tx - 220, 8 + 19, 220, 13), StringAlignment.Far);
+            }
+            else Txt(g, "Battery: no data", f11, Text2, new RectangleF(right - 200, 8, 200, 36), StringAlignment.Far);
+
+            // status block
+            var block = new RectangleF(8, 48, 424, 48);
+            Fill(g, SurfaceInset, block, 10);
+            float[] fr = { .8f, .8f, 1.3f, 1.1f };
+            float x = block.X;
+            bool hot = core.FanGuardActive;
+            string devLabel, devValue;
+            if (!core.BatteryKnown) { devLabel = "Device draw"; devValue = null; }
+            else if (core.OnAc) { devLabel = core.ChargeMw > 0 ? "Charging" : "On charger"; devValue = core.ChargeMw > 0 ? (core.ChargeMw / 1000.0).ToString("0.0") : null; }
+            else { devLabel = "Device draw"; devValue = double.IsNaN(core.DeviceWatts) ? null : core.DeviceWatts.ToString("0.0"); }
+            string[] labels = { "SoC", "CPU", "Fans 1 / 2", devLabel };
+            string[] values =
+            {
+                double.IsNaN(core.SocWatts) ? null : core.SocWatts.ToString("0"),
+                double.IsNaN(core.CpuTempC) ? null : core.CpuTempC.ToString("0"),
+                core.Fan1Rpm < 0 && core.Fan2Rpm < 0 ? null : (core.Fan1Rpm < 0 ? "–" : core.Fan1Rpm.ToString()) + " / " + (core.Fan2Rpm < 0 ? "–" : core.Fan2Rpm.ToString()),
+                devValue,
+            };
+            string[] units = { "W", "°C", "rpm", "W" };
+            for (int i = 0; i < 4; i++)
+            {
+                float w = 424 * fr[i] / 4f;
+                if (i > 0) using (var pen = new Pen(Line, 1)) g.DrawLine(pen, x + .5f, block.Y, x + .5f, block.Bottom);
+                Txt(g, labels[i], f11, Text2, new RectangleF(x + 10, block.Y + 7, w - 12, 13), StringAlignment.Near);
+                float vy = block.Y + 7 + 13;
+                if (values[i] == null) Txt(g, "–", f15sb, Text3, new RectangleF(x + 10, vy, w - 12, 20), StringAlignment.Near);
+                else
+                {
+                    Color vc = i == 1 && hot ? WarnC : Text1;
+                    Txt(g, values[i], f15sb, vc, new RectangleF(x + 10, vy, w - 12, 20), StringAlignment.Near);
+                    float vw = TextW(g, values[i], f15sb);
+                    Txt(g, units[i], f11, i == 1 && hot ? WarnC : Text2, new RectangleF(x + 10 + vw + 3, vy + 2, 40, 20), StringAlignment.Near);
+                }
+                x += w;
+            }
+
+            // warning / error lines
+            List<Level> lv;
+            List<string> banners = Banners(out lv);
+            float by = 96;
+            for (int i = 0; i < banners.Count; i++)
+            {
+                by += 4;
+                bool err = lv[i] == Level.Error;
+                var r = new RectangleF(8, by, 424, 24);
+                Fill(g, err ? ErrBg : WarnBg, r, 8);
+                Color c = err ? ErrOn : WarnOn;
+                if (err) ErrorIcon(g, r.X + 10, r.Y + 6, c); else WarnIcon(g, r.X + 10, r.Y + 6, c);
+                Txt(g, banners[i], banners[i].StartsWith("error:") ? f12 : f12sb, c, new RectangleF(r.X + 28, r.Y, r.Width - 36, r.Height), StringAlignment.Near);
+                by += 24;
+            }
+        }
+
+        void PaintTabs(Graphics g)
+        {
+            tabHits.Clear();
+            float y = tabsTop, h = 40;
+            using (var pen = new Pen(Line, 1)) g.DrawLine(pen, 0, y + h + .5f, W, y + h + .5f);
+            float lbW = KeyCap(g, "LB", 10, y + h / 2);
+            float rbW = Math.Max(22, TextW(g, "RB", f10b) + 8);
+            KeyCap(g, "RB", W - 10 - rbW, y + h / 2);
+            float x0 = 10 + lbW + 2, x1 = W - 10 - rbW - 2;
+            float tw = (x1 - x0 - 2 * (tabs.Count - 1)) / tabs.Count;
+            for (int i = 0; i < tabs.Count; i++)
+            {
+                Tab t = tabs[i];
+                bool on = t == CurrentTab;
+                var r = new RectangleF(x0 + i * (tw + 2), y, tw, h);
+                tabHits.Add(new KeyValuePair<RectangleF, string>(r, t.Name));
+                float nameW = TextW(g, t.Name, f13sb);
+                float dot = t.PerGame ? 10 : 0;
+                float sx = r.X + (r.Width - nameW - dot) / 2;
+                if (t.PerGame)
+                    using (var b = new SolidBrush(LineStrong)) g.FillEllipse(b, sx, y + h / 2 - 2.5f, 5, 5); // grey: Default profile
+                Txt(g, t.Name, f13sb, on ? Text1 : Text2, new RectangleF(sx + dot, y, nameW + 2, h), StringAlignment.Near);
+                if (on) Fill(g, Accent, new RectangleF(r.X + 6, y + h - 2, r.Width - 12, 3), 1.5f);
+            }
+        }
+
+        void PaintFooter(Graphics g, Row focused)
+        {
+            float y = H - 28;
+            using (var pen = new Pen(Line, 1)) g.DrawLine(pen, 0, y + .5f, W, y + .5f);
+            float mid = y + 14;
+            Tracked(g, "TDPAL", f11b, Text2, 12, mid, .9f);
+
+            var hints = new List<KeyValuePair<string, string>>();
+            if (focused != null) hints.Add(new KeyValuePair<string, string>("↕", "Move"));
+            if (focused != null && focused.HasValue && focused.IsEnabled && !focused.Locked) hints.Add(new KeyValuePair<string, string>("↔", "Change"));
+            string a = ANameFor(focused);
+            if (a != null) hints.Add(new KeyValuePair<string, string>("A", a));
+            hints.Add(new KeyValuePair<string, string>("B", "Close"));
+            float x = W - 12;
+            for (int i = hints.Count - 1; i >= 0; i--)
+            {
+                float tw = TextW(g, hints[i].Value, f11);
+                float kw = Math.Max(22, TextW(g, hints[i].Key, f10b) + 8);
+                x -= tw;
+                Txt(g, hints[i].Value, f11, Text2, new RectangleF(x, y, tw + 2, 28), StringAlignment.Near);
+                x -= 5 + kw;
+                KeyCap(g, hints[i].Key, x, mid);
+                x -= 12;
+            }
+        }
+
+        void PaintRow(Graphics g, Row r, RectangleF b, bool focused)
+        {
+            bool dis = !r.IsEnabled;
+            bool warn = r.IsWarn;
+            if (focused && r.Focusable)
+            {
+                Fill(g, FocusFill, b, 10);
+                Stroke(g, Accent, new RectangleF(b.X + 1, b.Y + 1, b.Width - 2, b.Height - 2), 9, 2);
+            }
+            Color label = dis ? TextDis : Text1;
+            Color sub = dis ? TextDis : Text2;
+            float inner = 12;
+            switch (r.Type)
+            {
+                case RowType.Section:
+                {
+                    float mid = b.Bottom - 5 - 7;
+                    Tracked(g, r.Label.ToUpperInvariant(), f11b, Text2, b.X + inner, mid, .7f);
+                    string scope = r.Scope != null ? r.Scope() : null;
+                    if (scope != null)
+                    {
+                        Level lv = r.ScopeLevel != null ? r.ScopeLevel() : Level.Normal;
+                        Color c = lv == Level.Warn ? WarnC : lv == Level.Error ? Err : Text2;
+                        float tw = TextW(g, scope, f11);
+                        float tx = b.Right - inner - tw;
+                        Txt(g, scope, Px11Semibold, c, new RectangleF(tx - 2, mid - 8, tw + 4, 16), StringAlignment.Far);
+                        if (lv == Level.Warn) WarnIcon(g, tx - 18, mid - 6, c);
+                        else if (lv == Level.Error) ErrorIcon(g, tx - 18, mid - 6, c);
+                    }
+                    break;
+                }
+                case RowType.Note:
+                {
+                    Level lv = r.ValueLevel != null ? r.ValueLevel() : Level.Normal;
+                    Color c = lv == Level.Warn ? WarnC : lv == Level.Error ? Err : Text2;
+                    InfoIcon(g, b.X + inner, b.Y + 6, c);
+                    using (var br = new SolidBrush(c))
+                        g.DrawString(r.Label, f12, br, new RectangleF(b.X + inner + 18, b.Y + 4, b.Width - 2 * inner - 18, b.Height - 6), StringFormat.GenericTypographic);
+                    break;
+                }
+                case RowType.Info:
+                {
+                    Txt(g, r.Label, f13, Text2, new RectangleF(b.X + inner, b.Y, 260, b.Height), StringAlignment.Near);
+                    Level lv = r.ValueLevel();
+                    Color c = lv == Level.Ok ? Ok : lv == Level.Warn ? WarnC : lv == Level.Error ? Err : Text1;
+                    Txt(g, r.Value(), f13sb, c, new RectangleF(b.Right - inner - 150, b.Y, 150, b.Height), StringAlignment.Far);
+                    break;
+                }
+                case RowType.Toggle:
+                {
+                    var sw = new RectangleF(b.Right - inner - 44, b.Y + (b.Height - 24) / 2, 44, 24);
+                    bool busy = r.Busy != null && r.Busy();
+                    bool on = r.On();
+                    string state = busy ? (r.BusyText != null ? r.BusyText() : "Working…") : (r.Sub != null ? r.Sub() : null) ?? (on ? "On" : "Off");
+                    Color sc = busy ? Accent : (r.Sub != null && r.Sub() != null) ? Err : (on && focused ? Text1 : sub);
+                    float stW = TextW(g, state, f12);
+                    Txt(g, r.Label, f14, label, new RectangleF(b.X + inner, b.Y, sw.X - 12 - stW - 8 - (b.X + inner), b.Height), StringAlignment.Near);
+                    Txt(g, state, f12, sc, new RectangleF(sw.X - 8 - stW - 2, b.Y, stW + 4, b.Height), StringAlignment.Far);
+                    PaintSwitch(g, sw, on, busy, dis);
+                    break;
+                }
+                case RowType.Action:
+                {
+                    float bw = TextW(g, r.Button, f13sb) + 28;
+                    var btn = new RectangleF(b.Right - inner - bw, b.Y + (b.Height - 32) / 2, bw, 32);
+                    Txt(g, r.Label, f14, label, new RectangleF(b.X + inner, b.Y, btn.X - 12 - b.X - inner, b.Height), StringAlignment.Near);
+                    Fill(g, focused ? Accent : Control, btn, 8);
+                    if (!focused) Stroke(g, ControlStrong, new RectangleF(btn.X + .5f, btn.Y + .5f, btn.Width - 1, btn.Height - 1), 8, 1);
+                    Txt(g, r.Button, f13sb, focused ? OnAccent : dis ? TextDis : Text1, btn, StringAlignment.Center);
+                    break;
+                }
+                case RowType.Segment:
+                {
+                    RectangleF bar;
+                    if (r.Stacked)
+                    {
+                        float top = b.Y + (b.Height - (17 + 7 + 32)) / 2;
+                        Txt(g, r.Label, f14, label, new RectangleF(b.X + inner, top, 200, 17), StringAlignment.Near);
+                        string hint = r.Sub != null ? r.Sub() : null;
+                        if (hint != null) Txt(g, hint, f12, sub, new RectangleF(b.Right - inner - 260, top, 260, 17), StringAlignment.Far);
+                        bar = new RectangleF(b.X + inner, top + 17 + 7, b.Width - 2 * inner, 32);
+                    }
+                    else
+                    {
+                        Txt(g, r.Label, f14, label, new RectangleF(b.X + inner, b.Y, 128, b.Height), StringAlignment.Near);
+                        float x = b.X + inner + 128 + 12;
+                        bar = new RectangleF(x, b.Y + (b.Height - 32) / 2, b.Right - inner - x, 32);
+                    }
+                    PaintSegments(g, r, bar, focused, dis, warn);
+                    break;
+                }
+                case RowType.Slider:
+                    PaintSlider(g, r, b, focused, dis, warn);
+                    break;
+            }
+        }
+
+        Font px11sb;
+        Font Px11Semibold { get { return px11sb ?? (px11sb = Px("Segoe UI Semibold", 11, FontStyle.Regular)); } }
+
+        void PaintSegments(Graphics g, Row r, RectangleF bar, bool focused, bool dis, bool warn)
+        {
+            Fill(g, Control, bar, 8);
+            if (warn) Stroke(g, WarnC, new RectangleF(bar.X + .5f, bar.Y + .5f, bar.Width - 1, bar.Height - 1), 8, 1);
+            int n = r.Options.Length, sel = r.Selected();
+            float w = (bar.Width - 4 - 2 * (n - 1)) / n;
+            for (int i = 0; i < n; i++)
+            {
+                var seg = new RectangleF(bar.X + 2 + i * (w + 2), bar.Y + 2, w, 28);
+                bool on = i == sel;
+                if (on)
+                {
+                    Color fill = dis ? ControlStrong : warn ? WarnC : focused ? Accent : Selected;
+                    Fill(g, fill, seg, 6);
+                }
+                Color tc = on ? (dis ? Text3 : OnAccent) : (dis ? TextDis : Text2);
+                Txt(g, r.Options[i], f13sb, tc, seg, StringAlignment.Center);
+            }
+        }
+
+        void PaintSwitch(Graphics g, RectangleF sw, bool on, bool busy, bool dis)
+        {
+            Color bg = dis ? Control : busy ? ControlStrong : on ? Accent : ControlStrong;
+            Fill(g, bg, sw, 12);
+            if (busy)
+            {
+                float a = (Environment.TickCount / 100 % 12) * 30f;
+                using (var pen = new Pen(Accent, 2)) g.DrawArc(pen, sw.X + 13, sw.Y + 3, 18, 18, a, 270);
+                return;
+            }
+            float kx = on ? sw.X + 23 : sw.X + 3;
+            using (var b = new SolidBrush(on && !dis ? OnAccent : FillC)) g.FillEllipse(b, kx, sw.Y + 3, 18, 18);
+        }
+
+        void PaintSlider(Graphics g, Row r, RectangleF b, bool focused, bool dis, bool warn)
+        {
+            float inner = 12;
+            bool adjusting = focused && (dragRow == r || Environment.TickCount - adjustUntil < 0);
+            // label (prominent: label over sub)
+            var lr = new RectangleF(b.X + inner, b.Y, 128, b.Height);
+            if (r.Prominent && r.Sub != null)
+            {
+                Txt(g, r.Label, f14, dis ? TextDis : Text1, new RectangleF(lr.X, b.Y + b.Height / 2 - 18, 128, 18), StringAlignment.Near);
+                Txt(g, r.Sub(), f12, dis ? TextDis : Text2, new RectangleF(lr.X, b.Y + b.Height / 2 + 1, 128, 16), StringAlignment.Near);
+            }
+            else
+            {
+                Txt(g, r.Label, f14, dis ? TextDis : Text1, lr, StringAlignment.Near);
+                if (r.Tag != null)
+                {
+                    float lw = TextW(g, r.Label, f14);
+                    float tw = TextW(g, r.Tag, f10b) + 8;
+                    var tr = new RectangleF(lr.X + lw + 6, b.Y + b.Height / 2 - 7.5f, tw, 15);
+                    Stroke(g, LineStrong, new RectangleF(tr.X + .5f, tr.Y + .5f, tr.Width - 1, tr.Height - 1), 4, 1);
+                    Txt(g, r.Tag, f10b, dis ? TextDis : FillC, tr, StringAlignment.Center);
+                }
+            }
+
+            string err = r.ErrorText != null ? r.ErrorText() : null;
+            float valW = err != null ? 84 : 56;
+            var val = new RectangleF(b.Right - inner - valW, b.Y + b.Height / 2 - 12, valW, 24);
+            float tx0 = b.X + inner + 128 + 12, tx1 = val.X - 12;
+            float th = r.Prominent ? 8 : 6;
+            var trk = new RectangleF(tx0, b.Y + b.Height / 2 - th / 2, tx1 - tx0, th);
+            Fill(g, Track, trk, th / 2);
+            if (err != null)
+            {
+                Txt(g, err, f12, Err, val, StringAlignment.Far);
+                return;
+            }
+
+            int positions = SliderPositions(r);
+            int v = SliderValue(r);
+            float frac = positions > r.Min ? (v - r.Min) / (float)(positions - r.Min) : 0;
+            frac = Math.Max(0, Math.Min(1, frac));
+            bool off = r.OffEnd && r.Get() == 0;
+            bool isDefault = r.IsDefault != null && r.IsDefault();
+            Color fill = dis ? LineStrong : warn ? WarnC : focused ? Accent : FillC;
+            if (!off && !isDefault && frac > 0) Fill(g, fill, new RectangleF(trk.X, trk.Y, trk.Width * frac, th), th / 2);
+            if (r.Floor != null)
+            {
+                float ff = (r.Floor() - r.Min) / (float)Math.Max(1, positions - r.Min);
+                Fill(g, Text3, new RectangleF(trk.X + trk.Width * ff - 1, trk.Y + th / 2 - 7, 2, 14), 1);
+            }
+            if (r.OffEnd)
+            {
+                float cx = trk.Right, cy = trk.Y + th / 2;
+                using (var bb = new SolidBrush(Surface)) g.FillEllipse(bb, cx - 5, cy - 5, 10, 10);
+                using (var pen = new Pen(Text3, 2)) g.DrawEllipse(pen, cx - 4, cy - 4, 8, 8);
+            }
+            float tcx = trk.X + trk.Width * frac, tcy = trk.Y + th / 2;
+            float knob = adjusting ? 24 : 18;
+            if (adjusting) using (var halo = new SolidBrush(Color.FromArgb(89, Accent))) g.FillEllipse(halo, tcx - knob / 2 - 5, tcy - knob / 2 - 5, knob + 10, knob + 10);
+            if (isDefault)
+            {
+                using (var bb = new SolidBrush(Surface)) g.FillEllipse(bb, tcx - 9, tcy - 9, 18, 18);
+                using (var pen = new Pen(dis ? LineStrong : FillC, 2)) g.DrawEllipse(pen, tcx - 8, tcy - 8, 16, 16);
+            }
+            else using (var bb = new SolidBrush(dis ? LineStrong : Text1)) g.FillEllipse(bb, tcx - knob / 2, tcy - knob / 2, knob, knob);
+
+            string text = off ? "Off" : isDefault ? "Default" : v + r.Unit;
+            if (adjusting)
+            {
+                Fill(g, Accent, val, 6);
+                Txt(g, text, f14sb, OnAccent, val, StringAlignment.Center);
+            }
+            else Txt(g, text, isDefault ? f14 : f14sb, dis ? TextDis : isDefault ? Text2 : warn ? WarnC : Text1, val, StringAlignment.Far);
+        }
+
+        // ---- icons (logical px) ----
+        static void GameIcon(Graphics g, float x, float y, Color c)
+        {
+            using (var pen = new Pen(c, 1.5f))
+            {
+                using (GraphicsPath p = Round(new RectangleF(x + 1.5f, y + 5, 15, 9), 4)) g.DrawPath(pen, p);
+                g.DrawLine(pen, x + 5, y + 9.5f, x + 8, y + 9.5f);
+                g.DrawLine(pen, x + 6.5f, y + 8, x + 6.5f, y + 11);
+            }
+            using (var b = new SolidBrush(c)) g.FillEllipse(b, x + 11.2f, y + 8.7f, 1.6f, 1.6f);
+        }
+
+        void BatteryIcon(Graphics g, float x, float y, int pct, bool charging)
+        {
+            Stroke(g, Text2, new RectangleF(x + .75f, y + .75f, 21.5f, 12.5f), 3, 1.5f);
+            Fill(g, Text2, new RectangleF(x + 23.5f, y + 4.5f, 2, 5), 1);
+            if (charging)
+            {
+                PointF[] bolt = { new PointF(x + 12.5f, y + 2.5f), new PointF(x + 8.5f, y + 7.5f), new PointF(x + 11.5f, y + 7.5f),
+                                  new PointF(x + 10.5f, y + 11.5f), new PointF(x + 14.5f, y + 6.5f), new PointF(x + 11.5f, y + 6.5f) };
+                using (var b = new SolidBrush(Text1)) g.FillPolygon(b, bolt);
+            }
+            else if (pct > 0)
+            {
+                Color c = pct <= 15 ? Err : Text1;
+                Fill(g, c, new RectangleF(x + 3, y + 3, Math.Max(2, 16 * pct / 100f), 8), 1.5f);
+            }
+        }
+
+        static void WarnIcon(Graphics g, float x, float y, Color c)
+        {
+            using (var pen = new Pen(c, 1.4f))
+            {
+                g.DrawPolygon(pen, new[] { new PointF(x + 6, y + 1.5f), new PointF(x + 11, y + 10.5f), new PointF(x + 1, y + 10.5f) });
+                g.DrawLine(pen, x + 6, y + 5, x + 6, y + 7.6f);
+                g.DrawLine(pen, x + 6, y + 9, x + 6, y + 9.3f);
+            }
+        }
+
+        static void ErrorIcon(Graphics g, float x, float y, Color c)
+        {
+            using (var pen = new Pen(c, 1.4f))
+            {
+                g.DrawEllipse(pen, x + 1, y + 1, 10, 10);
+                g.DrawLine(pen, x + 6, y + 3.2f, x + 6, y + 6.6f);
+                g.DrawLine(pen, x + 6, y + 8.4f, x + 6, y + 8.7f);
+            }
+        }
+
+        static void InfoIcon(Graphics g, float x, float y, Color c)
+        {
+            using (var pen = new Pen(c, 1.3f))
+            {
+                g.DrawEllipse(pen, x + 1, y + 1, 10, 10);
+                g.DrawLine(pen, x + 6, y + 5.5f, x + 6, y + 8.5f);
+                g.DrawLine(pen, x + 6, y + 3.4f, x + 6, y + 3.8f);
+            }
+        }
+
+        // ================= input: keyboard (only if the panel ever has focus) =================
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            switch (keyData)
+            {
+                case Keys.Up: MoveFocus(-1); return true;
+                case Keys.Down: MoveFocus(1); return true;
+                case Keys.Left: Adjust(FocusedRow, -1); return true;
+                case Keys.Right: Adjust(FocusedRow, 1); return true;
+                case Keys.PageUp: SwitchTab(-1); return true;
+                case Keys.PageDown: SwitchTab(1); return true;
+                case Keys.Enter:
+                case Keys.Space: PressA(FocusedRow); return true;
+                case Keys.Escape: HidePanel(); return true;
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        // ================= input: touch / mouse =================
+
+        PointF Logical(Point p) { return new PointF(p.X / s, p.Y / s); }
+
+        Row RowAt(PointF p)
+        {
+            if (p.Y < bodyTop || p.Y > bodyBottom || p.X < 8 || p.X > 432) return null;
+            float cy = p.Y - bodyTop + scrollY;
+            foreach (Row r in CurrentTab.Rows) if (cy >= r.Y && cy < r.Y + r.H) return r;
+            return null;
+        }
+
+        RectangleF TrackRect(Row r)
+        {
+            float valW = 56, inner = 12;
+            float x0 = 8 + inner + 128 + 12, x1 = 432 - inner - valW - 12;
+            return new RectangleF(x0, 0, x1 - x0, 0);
+        }
+
+        void SliderFromX(Row r, float x)
+        {
+            RectangleF t = TrackRect(r);
+            int positions = SliderPositions(r);
+            float frac = Math.Max(0, Math.Min(1, (x - t.X) / Math.Max(1, t.Width)));
+            int v = r.Min + (int)Math.Round(frac * (positions - r.Min) / r.Step) * r.Step;
+            int lo = r.Floor != null ? Math.Max(r.Min, r.Floor()) : r.Min;
+            r.Set(Math.Max(lo, Math.Min(positions, v)));
+        }
+
+        RectangleF SegmentBar(Row r)
+        {
+            if (r.Stacked)
+            {
+                float top = r.Y + (r.H - 56) / 2 + 24;
+                return new RectangleF(8 + 12, top, 424 - 24, 32);
+            }
+            float x = 8 + 12 + 128 + 12;
+            return new RectangleF(x, r.Y, 432 - 12 - x, r.H);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            PointF p = Logical(e.Location);
+            foreach (var t in tabHits)
+                if (t.Key.Contains(p))
+                {
+                    int i = tabs.FindIndex(x => x.Name == t.Value), cur = tabs.IndexOf(CurrentTab);
+                    if (i >= 0 && i != cur) SwitchTab(i - cur);
+                    return;
+                }
+            Row r = RowAt(p);
+            dragStart = p; dragStartScroll = scrollY; dragDecided = false; dragScroll = false; dragRow = null;
+            if (r == null || !r.Focusable) { dragRow = null; dragDecided = false; return; }
+            focusByTab[CurrentTab.Name] = r.Id;
+            if (r.Type == RowType.Slider)
+            {
+                dragRow = r;
+                RectangleF t = TrackRect(r);
+                if (p.X >= t.X - 12 && p.X <= t.Right + 12 && !r.Locked) { SliderFromX(r, p.X); dragDecided = true; } // tap on the track jumps
+            }
+            else if (r.Type == RowType.Segment && !r.Locked)
+            {
+                RectangleF bar = SegmentBar(r);
+                float cy = p.Y - bodyTop + scrollY;
+                if (p.X >= bar.X && p.X <= bar.Right && (!r.Stacked || cy >= bar.Y - 12))
+                {
+                    int n = r.Options.Length;
+                    int idx = (int)((p.X - bar.X) / (bar.Width / n));
+                    r.Select(Math.Max(0, Math.Min(n - 1, idx)));
+                }
+            }
+            else PressA(r);
+            Invalidate();
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if ((e.Button & MouseButtons.Left) == 0) return;
+            PointF p = Logical(e.Location);
+            float dx = p.X - dragStart.X, dy = p.Y - dragStart.Y;
+            if (!dragDecided && (Math.Abs(dx) > 8 || Math.Abs(dy) > 8))
+            {
+                dragDecided = true;
+                dragScroll = Math.Abs(dy) > Math.Abs(dx) || dragRow == null;
+                if (dragScroll) dragRow = null;
+            }
+            if (dragScroll)
+            {
+                scrollY = dragStartScroll - dy;
+                ClampScroll();
+                Invalidate();
+            }
+            else if (dragRow != null && dragDecided && !dragRow.Locked)
+            {
+                SliderFromX(dragRow, p.X);
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (dragRow != null) adjustUntil = Environment.TickCount + 400;
+            dragRow = null;
+            dragScroll = false;
+            Invalidate();
+        }
+
+        // ================= input: controller =================
+
+        void PadTick(object sender, EventArgs e)
+        {
+            // tap or click outside the panel closes it
+            bool mouseDown = (Native.GetAsyncKeyState(0x01) & 0x8000) != 0;
+            if (mouseDown && !prevMouseDown && !Bounds.Contains(Cursor.Position))
+            {
+                prevMouseDown = mouseDown;
+                outsideHideAt = DateTime.UtcNow;
+                HidePanel();
+                return;
+            }
+            prevMouseDown = mouseDown;
+
+            ushort b = ReadPad();
+            if (ignoreFirstPoll) { prevButtons = b; ignoreFirstPoll = false; return; }
+            ushort pressed = (ushort)(b & ~prevButtons);
+            prevButtons = b;
+
+            if ((pressed & Native.XI_LB) != 0) SwitchTab(-1);
+            if ((pressed & Native.XI_RB) != 0) SwitchTab(1);
+
+            // up/down: repeat after 400 ms, then every 120 ms
+            int vdir = (b & Native.XI_UP) != 0 ? -1 : (b & Native.XI_DOWN) != 0 ? 1 : 0;
+            if (vdir == 0) vertHold = 0;
+            else if (vertHold++ == 0 || (vertHold > 12 && (vertHold - 12) % 4 == 0)) MoveFocus(vdir);
+
+            // left/right: sliders repeat after 400 ms every 80 ms, every ~40 ms after 1.5 s; others don't repeat
+            int hdir = (b & Native.XI_LEFT) != 0 ? -1 : (b & Native.XI_RIGHT) != 0 ? 1 : 0;
+            Row f = FocusedRow;
+            if (hdir == 0) horzHold = 0;
+            else
+            {
+                int n = horzHold++;
+                bool fire = n == 0 || (f != null && f.Type == RowType.Slider && n > 12 && (n > 45 || n % 2 == 0));
+                if (fire) Adjust(f, hdir);
+                if (f != null && f.Type == RowType.Slider) adjustUntil = Environment.TickCount + 400;
+            }
+
+            if ((pressed & Native.XI_A) != 0) PressA(FocusedRow);
+            if ((pressed & Native.XI_B) != 0) { HidePanel(); return; }
+
+            // animations: busy spinner, adjusting thumb settling back
+            if (Environment.TickCount - adjustUntil < 100 || AnyBusy()) Invalidate();
+        }
+
+        bool AnyBusy()
+        {
+            foreach (Row r in CurrentTab.Rows) if (r.Busy != null && r.Busy()) return true;
+            return false;
+        }
+
+        static ushort ReadPad()
+        {
+            for (int user = 0; user < 4; user++)
+            {
+                Native.XINPUT_STATE st;
+                if (Native.XInputGetState(user, out st) != 0) continue;
+                ushort b = st.Gamepad.wButtons;
+                if (st.Gamepad.sThumbLY > 16384) b |= Native.XI_UP;      // past 50 %
+                if (st.Gamepad.sThumbLY < -16384) b |= Native.XI_DOWN;
+                if (st.Gamepad.sThumbLX < -16384) b |= Native.XI_LEFT;
+                if (st.Gamepad.sThumbLX > 16384) b |= Native.XI_RIGHT;
+                return b;
+            }
+            return 0;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                padTimer.Dispose();
+                foreach (Font f in new[] { f15sb, f14, f14sb, f13, f13sb, f12, f12sb, f11, f11b, f10b, px11sb }) if (f != null) f.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+    }
+}

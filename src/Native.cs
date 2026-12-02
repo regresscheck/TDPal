@@ -1,0 +1,144 @@
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+namespace TDPal
+{
+    // Win32 interop: HID enumeration/feature reports, XInput, foreground window.
+    internal static class Native
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct SP_DEVICE_INTERFACE_DATA
+        {
+            public int cbSize;
+            public Guid InterfaceClassGuid;
+            public int Flags;
+            public IntPtr Reserved;
+        }
+
+        [DllImport("hid.dll")] internal static extern void HidD_GetHidGuid(out Guid g);
+        [DllImport("hid.dll", SetLastError = true)] internal static extern bool HidD_SetFeature(SafeFileHandle h, byte[] b, int n);
+        [DllImport("hid.dll", SetLastError = true)] internal static extern bool HidD_GetFeature(SafeFileHandle h, byte[] b, int n);
+
+        [DllImport("setupapi.dll", SetLastError = true)]
+        internal static extern IntPtr SetupDiGetClassDevs(ref Guid g, IntPtr enumerator, IntPtr parent, int flags);
+        [DllImport("setupapi.dll", SetLastError = true)]
+        internal static extern bool SetupDiEnumDeviceInterfaces(IntPtr set, IntPtr devInfo, ref Guid g, int index, ref SP_DEVICE_INTERFACE_DATA did);
+        [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        internal static extern bool SetupDiGetDeviceInterfaceDetail(IntPtr set, ref SP_DEVICE_INTERFACE_DATA did, IntPtr buf, int size, out int required, IntPtr devInfo);
+        [DllImport("setupapi.dll")] internal static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        internal static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr sa, uint disposition, uint flags, IntPtr template);
+
+        internal const uint GENERIC_READ = 0x80000000, GENERIC_WRITE = 0x40000000, FILE_SHARE_RW = 3, OPEN_EXISTING = 3;
+
+        internal static string[] HidPaths()
+        {
+            var list = new List<string>();
+            Guid g;
+            HidD_GetHidGuid(out g);
+            IntPtr set = SetupDiGetClassDevs(ref g, IntPtr.Zero, IntPtr.Zero, 0x12); // DIGCF_PRESENT | DIGCF_DEVICEINTERFACE
+            try
+            {
+                for (int i = 0; ; i++)
+                {
+                    var did = new SP_DEVICE_INTERFACE_DATA();
+                    did.cbSize = Marshal.SizeOf(did);
+                    if (!SetupDiEnumDeviceInterfaces(set, IntPtr.Zero, ref g, i, ref did)) break;
+                    int req;
+                    SetupDiGetDeviceInterfaceDetail(set, ref did, IntPtr.Zero, 0, out req, IntPtr.Zero);
+                    IntPtr buf = Marshal.AllocHGlobal(req);
+                    try
+                    {
+                        Marshal.WriteInt32(buf, IntPtr.Size == 8 ? 8 : 6);
+                        if (SetupDiGetDeviceInterfaceDetail(set, ref did, buf, req, out req, IntPtr.Zero))
+                            list.Add(Marshal.PtrToStringUni(new IntPtr(buf.ToInt64() + 4)));
+                    }
+                    finally { Marshal.FreeHGlobal(buf); }
+                }
+            }
+            finally { SetupDiDestroyDeviceInfoList(set); }
+            return list.ToArray();
+        }
+
+        // Returns the first HID interface path that contains every given lowercase fragment.
+        internal static string FindHid(params string[] fragments)
+        {
+            foreach (string p in HidPaths())
+            {
+                string lp = p.ToLowerInvariant();
+                bool ok = true;
+                foreach (string f in fragments) { if (!lp.Contains(f)) { ok = false; break; } }
+                if (ok) return p;
+            }
+            return null;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct XINPUT_GAMEPAD
+        {
+            public ushort wButtons;
+            public byte bLeftTrigger, bRightTrigger;
+            public short sThumbLX, sThumbLY, sThumbRX, sThumbRY;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct XINPUT_STATE
+        {
+            public uint dwPacketNumber;
+            public XINPUT_GAMEPAD Gamepad;
+        }
+
+        [DllImport("xinput1_4.dll")] internal static extern int XInputGetState(int user, out XINPUT_STATE state);
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct XINPUT_VIBRATION { public ushort wLeftMotorSpeed, wRightMotorSpeed; }
+
+        [DllImport("xinput1_4.dll")] internal static extern int XInputSetState(int user, ref XINPUT_VIBRATION vibration);
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct HIDP_CAPS
+        {
+            public ushort Usage, UsagePage, InputReportByteLength, OutputReportByteLength, FeatureReportByteLength;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 17)] public ushort[] Reserved;
+            public ushort NumberLinkCollectionNodes, NumberInputButtonCaps, NumberInputValueCaps, NumberInputDataIndices,
+                NumberOutputButtonCaps, NumberOutputValueCaps, NumberOutputDataIndices, NumberFeatureButtonCaps,
+                NumberFeatureValueCaps, NumberFeatureDataIndices;
+        }
+
+        [DllImport("hid.dll")] internal static extern bool HidD_GetPreparsedData(SafeFileHandle h, out IntPtr p);
+        [DllImport("hid.dll")] internal static extern bool HidD_FreePreparsedData(IntPtr p);
+        [DllImport("hid.dll")] internal static extern int HidP_GetCaps(IntPtr p, out HIDP_CAPS caps);
+
+        // Usage page and output report length of a HID collection (opened with no access rights); false if unknown.
+        internal static bool HidCaps(string path, out ushort usagePage, out int outputLength)
+        {
+            usagePage = 0; outputLength = 0;
+            using (SafeFileHandle h = CreateFile(path, 0, FILE_SHARE_RW, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero))
+            {
+                if (h.IsInvalid) return false;
+                IntPtr p;
+                if (!HidD_GetPreparsedData(h, out p)) return false;
+                try
+                {
+                    HIDP_CAPS c;
+                    if (HidP_GetCaps(p, out c) != 0x00110000) return false; // HIDP_STATUS_SUCCESS
+                    usagePage = c.UsagePage; outputLength = c.OutputReportByteLength;
+                    return true;
+                }
+                finally { HidD_FreePreparsedData(p); }
+            }
+        }
+
+        internal const ushort XI_UP = 0x0001, XI_DOWN = 0x0002, XI_LEFT = 0x0004, XI_RIGHT = 0x0008, XI_A = 0x1000, XI_B = 0x2000;
+        internal const ushort XI_LB = 0x0100, XI_RB = 0x0200;
+
+        [DllImport("user32.dll")] internal static extern short GetAsyncKeyState(int vKey);
+
+        [DllImport("user32.dll")] internal static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] internal static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+        [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(IntPtr hwnd);
+    }
+}
