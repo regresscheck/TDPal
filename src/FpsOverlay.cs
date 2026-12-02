@@ -8,36 +8,29 @@ using System.Windows.Forms;
 
 namespace TDPal
 {
-    // In-game FPS readout (design: "In-game FPS counter"): a number on a small dark plate, 12 px from the top-left.
-    // Plate 24 high, radius 6, #080A0C at 78 % alpha; number Bold 16 right-aligned in a fixed 28 px box; "FPS" Bold 10.
-    // Green #5BE37D, red #FF7A7A below 30 (back to green at 32), grey "–" when the window in front draws no frames,
-    // "n/a" when frames cannot be counted (hidden after 5 s). Drawn with per-pixel alpha so the text stays opaque.
+    // In-game FPS readout: just a small number in the top-left corner. Bold 13, off-white with a dark
+    // outline so it reads on any picture; no plate, no unit, no colours. Nothing is drawn when the window in front
+    // draws no frames; "n/a" for 5 s when frames cannot be counted. Drawn with per-pixel alpha.
     // Click-through, never takes focus. Like the panel, it shows over borderless/windowed games, not exclusive fullscreen.
     internal sealed class FpsOverlay : Form
     {
-        static readonly Color Green = Color.FromArgb(0x5B, 0xE3, 0x7D), Red = Color.FromArgb(0xFF, 0x7A, 0x7A),
-            Grey = Color.FromArgb(0xC9, 0xD2, 0xDB), GreyNa = Color.FromArgb(0xAE, 0xB8, 0xC2), Plate = Color.FromArgb(199, 8, 10, 12);
+        static readonly Color Ink = Color.FromArgb(0xF2, 0xF5, 0xF7), Outline = Color.FromArgb(215, 0, 0, 0);
 
         readonly FpsCounter counter = new FpsCounter();
         readonly Timer timer = new Timer();
         readonly float s;
-        readonly Font numFont, unitFont, naFont;
-        string number = "–";
-        Color color = Grey;
-        bool low, na, hidden;
+        string number = "";
+        bool na, hidden;
         int naSince;
 
         public FpsOverlay()
         {
             using (Graphics g = CreateGraphics()) s = g.DpiX / 96f;
-            numFont = new Font("Segoe UI", 16 * s, FontStyle.Bold, GraphicsUnit.Pixel);
-            unitFont = new Font("Segoe UI", 10 * s, FontStyle.Bold, GraphicsUnit.Pixel);
-            naFont = new Font("Segoe UI Semibold", 12 * s, FontStyle.Regular, GraphicsUnit.Pixel);
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
             ShowInTaskbar = false;
             TopMost = true;
-            Size = new Size((int)Math.Ceiling(84 * s), (int)Math.Ceiling(24 * s)); // the plate is narrower; the rest stays transparent
+            Size = new Size((int)Math.Ceiling(40 * s), (int)Math.Ceiling(20 * s)); // room for three digits and the outline
             Text = "TDPal FPS";
             timer.Interval = 500;
             timer.Tick += delegate { Tick(); };
@@ -64,9 +57,9 @@ namespace TDPal
             {
                 counter.Start();
                 Rectangle b = Screen.PrimaryScreen.Bounds;
-                Location = new Point(b.Left + (int)(12 * s), b.Top + (int)(12 * s));
+                Location = new Point(b.Left + (int)(3 * s), b.Top + (int)(3 * s));
                 na = !counter.Running; naSince = Environment.TickCount; hidden = false;
-                number = "–"; color = Grey; low = false;
+                number = "";
                 Show();
                 Render();
                 timer.Start();
@@ -98,13 +91,7 @@ namespace TDPal
                 // the panel can be the foreground window while it is open: keep counting the game behind it
                 if (pid == ownPid) pid = lastPid; else lastPid = pid;
                 double fps = pid != 0 ? counter.Fps((int)pid) : -1;
-                if (fps < 0) { number = "–"; color = Grey; low = false; }
-                else
-                {
-                    low = fps < 30 || (low && fps < 32);
-                    number = Math.Round(fps).ToString("0");
-                    color = low ? Red : Green;
-                }
+                number = fps < 0 ? "" : Math.Round(fps).ToString("0");
             }
             TopMost = true; // stay above a game that was brought to the front
             Render();
@@ -118,56 +105,24 @@ namespace TDPal
                 using (Graphics g = Graphics.FromImage(bmp))
                 {
                     g.Clear(Color.Transparent);
-                    if (!hidden)
+                    string text = na ? "n/a" : number;
+                    if (!hidden && text.Length > 0)
                     {
                         g.SmoothingMode = SmoothingMode.AntiAlias;
-                        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                        var sf = (StringFormat)StringFormat.GenericTypographic.Clone();
-                        sf.FormatFlags |= StringFormatFlags.NoWrap;
-                        Color c = na ? GreyNa : color;
-                        string num = na ? "n/a" : number;
-                        Font nf = na ? naFont : numFont;
-                        float unitW = g.MeasureString("F", unitFont, PointF.Empty, sf).Width + g.MeasureString("P", unitFont, PointF.Empty, sf).Width
-                            + g.MeasureString("S", unitFont, PointF.Empty, sf).Width + 2 * 0.6f * s;
-                        float plateW = (8 + 28 + 4) * s + unitW + 8 * s;
-                        using (GraphicsPath p = RoundRect(new RectangleF(0, 0, plateW, Height), 6 * s))
-                        using (var b = new SolidBrush(Plate)) g.FillPath(b, p);
-                        using (var b = new SolidBrush(c))
+                        // the digits as an outline shape: a dark stroke under an off-white fill
+                        using (var path = new GraphicsPath())
+                        using (var family = new FontFamily("Segoe UI"))
+                        using (var pen = new Pen(Outline, 3 * s) { LineJoin = LineJoin.Round })
+                        using (var fill = new SolidBrush(Ink))
                         {
-                            // number: right-aligned in a fixed 28 px box; unit on the same baseline
-                            SizeF ns = g.MeasureString(num, nf, PointF.Empty, sf);
-                            float baseline = Height / 2f + nf.GetHeight(g) * 0.28f;
-                            float nAscent = Ascent(nf), uAscent = Ascent(unitFont);
-                            g.DrawString(num, nf, b, (8 + 28) * s - ns.Width, baseline - nAscent, sf);
-                            float x = (8 + 28 + 4) * s;
-                            foreach (char ch in "FPS")
-                            {
-                                g.DrawString(ch.ToString(), unitFont, b, x, baseline - uAscent, sf);
-                                x += g.MeasureString(ch.ToString(), unitFont, PointF.Empty, sf).Width + 0.6f * s;
-                            }
+                            path.AddString(text, family, (int)FontStyle.Bold, 13 * s, new PointF(1.5f * s, -3 * s), StringFormat.GenericTypographic);
+                            g.DrawPath(pen, path);
+                            g.FillPath(fill, path);
                         }
                     }
                 }
                 SetBitmap(bmp);
             }
-        }
-
-        static float Ascent(Font f)
-        {
-            FontFamily ff = f.FontFamily;
-            return f.Size * ff.GetCellAscent(f.Style) / ff.GetEmHeight(f.Style);
-        }
-
-        static GraphicsPath RoundRect(RectangleF r, float radius)
-        {
-            var path = new GraphicsPath();
-            float d = radius * 2;
-            path.AddArc(r.X, r.Y, d, d, 180, 90);
-            path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-            path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-            path.CloseFigure();
-            return path;
         }
 
         // ---- per-pixel alpha (UpdateLayeredWindow) ----
@@ -207,7 +162,7 @@ namespace TDPal
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { timer.Stop(); counter.Dispose(); numFont.Dispose(); unitFont.Dispose(); naFont.Dispose(); }
+            if (disposing) { timer.Stop(); counter.Dispose(); }
             base.Dispose(disposing);
         }
     }
