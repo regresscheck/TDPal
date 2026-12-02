@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace TDPal
@@ -86,6 +87,8 @@ namespace TDPal
             capture = new PadCapture(core, this);
             padTimer.Interval = 33;
             padTimer.Tick += PadTick;
+            wakeTimer.Interval = 700;
+            wakeTimer.Tick += WakeTick;
             core.Changed += delegate { if (IsHandleCreated) BeginInvoke((MethodInvoker)Rebuild); };
             Rebuild();
         }
@@ -120,7 +123,51 @@ namespace TDPal
             if (traceInput) TraceInput(ref m);
             if (m.Msg == 0x00FF) capture.OnRawInput(m.LParam); // WM_INPUT
             if (m.Msg == WM_MOUSEACTIVATE) { m.Result = (IntPtr)MA_NOACTIVATE; return; }
+            if (m.Msg == 0x0218 && (long)m.WParam == 0x8013 && m.LParam != IntPtr.Zero) // WM_POWERBROADCAST, PBT_POWERSETTINGCHANGE
+            {
+                // POWERBROADCAST_SETTING: GUID, DWORD length, data
+                if ((Guid)Marshal.PtrToStructure(m.LParam, typeof(Guid)) == Native.ConsoleDisplayState)
+                {
+                    bool off = Marshal.ReadInt32(m.LParam, 20) == 0;
+                    if (off != screenOff) AppLog.Write(off ? "screen off" : "screen on");
+                    screenOff = off;
+                    if (!off && wakePending) { wakePending = false; wakeTimer.Start(); }
+                }
+            }
             base.WndProc(ref m);
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            Native.RegisterPowerSettingNotification(Handle, ref Native.ConsoleDisplayState, 0); // reports the current state at once
+        }
+
+        // ================= Predator button with the screen off =================
+
+        // The button is read straight from the controller, so presses arrive while the screen is off too. Then the
+        // press only turns the screen on, like the power button; the panel stays closed. The display burst alone
+        // lasts ~25 s, so once the screen is on a one-pixel mouse move (and back) follows: Windows takes that as
+        // the user being there and applies its normal screen timeout from then on.
+        bool screenOff, wakePending;
+        readonly Timer wakeTimer = new Timer();
+
+        public void PredatorPressed()
+        {
+            if (!screenOff) { Toggle(); return; }
+            int status = Native.DisplayBurst();
+            AppLog.Write("Predator button with the screen off: waking the screen" + (status != 0 ? " failed, status 0x" + status.ToString("X8") : ""));
+            wakePending = status == 0;
+        }
+
+        // Shortly after the screen came on (input is still being ignored at that very moment).
+        void WakeTick(object sender, EventArgs e)
+        {
+            wakeTimer.Stop();
+            var input = new Native.INPUT[2];
+            input[0].mi.dx = 1; input[0].mi.dwFlags = 1;  // MOUSEEVENTF_MOVE, relative
+            input[1].mi.dx = -1; input[1].mi.dwFlags = 1;
+            Native.SendInput(2, input, Marshal.SizeOf(typeof(Native.INPUT)));
         }
 
         // Diagnostics for touch problems: with trace_input=1 in settings.ini, the window messages that start, end or
@@ -1192,6 +1239,7 @@ namespace TDPal
             {
                 capture.Dispose(); // puts the controller back in XInput mode before the app exits
                 padTimer.Dispose();
+                wakeTimer.Dispose();
                 foreach (Font f in new[] { f15sb, f14, f14sb, f13, f13sb, f12, f12sb, f11, f11b, f10b, px11sb }) if (f != null) f.Dispose();
             }
             base.Dispose(disposing);

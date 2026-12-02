@@ -198,7 +198,7 @@ namespace TDPal
             icon.MouseClick += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) overlay.Toggle(); };
             icon.Visible = true;
 
-            button.PredatorPressed += delegate { overlay.BeginInvoke((MethodInvoker)overlay.Toggle); };
+            button.PredatorPressed += delegate { overlay.BeginInvoke((MethodInvoker)overlay.PredatorPressed); };
             button.Start();
 
             string warn = null;

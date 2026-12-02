@@ -180,5 +180,17 @@ namespace TDPal
         internal struct INPUT { public uint type; public MOUSEINPUT mi; } // type 0 = mouse
 
         [DllImport("user32.dll", SetLastError = true)] internal static extern uint SendInput(uint count, INPUT[] inputs, int size);
+
+        // ---- screen state ----
+        // WM_POWERBROADCAST / PBT_POWERSETTINGCHANGE with this setting reports the screen: 0 off, 1 on, 2 dimmed.
+        internal static Guid ConsoleDisplayState = new Guid("6FE69556-704A-47A0-8F24-C28D936FDA47");
+        [DllImport("user32.dll", SetLastError = true)] internal static extern IntPtr RegisterPowerSettingNotification(IntPtr recipient, ref Guid setting, int flags);
+        [DllImport("ntdll.dll")] static extern int NtPowerInformation(int level, IntPtr inBuf, int inLen, IntPtr outBuf, int outLen);
+
+        // Turns the screen on from Modern Standby for about 25 s ("display burst"); repeat it to keep the screen on.
+        // Not a documented call: information level 77 (DisplayBurst) was found by testing on the Atlas 8, where the
+        // documented ways (display-required requests, SC_MONITORPOWER, injected input) do nothing in standby.
+        // Returns the NTSTATUS; 0 is success.
+        internal static int DisplayBurst() { return NtPowerInformation(77, IntPtr.Zero, 0, IntPtr.Zero, 0); }
     }
 }

@@ -36,6 +36,7 @@ The version comes from `VERSION`. Releases are built by GitHub Actions; see [REL
 - **Fan guard:** with custom fan speeds, fans go to Auto at 65 °C on Acer's CPU sensor and back at 55 °C (or above 15 W CPU power when there is no temperature).
 - **Limits:** PL1 8–40 W, PL2 at least PL1, up to 65 W.
 - **Exit** sets fans to Auto and restores the FPS cap from before TDPal first ran; the power mode stays. Killing the process skips this; uninstalling still does it.
+- **Predator button with the screen off:** the press only turns the screen on, like the power button; the panel stays closed. Windows offers no documented way to light the screen from Modern Standby other than an alarm notification, so this uses `NtPowerInformation` level 77 (display burst), found by testing. A burst alone lasts about 25 s, so a one-pixel mouse move (and back) follows once the screen is on; Windows then applies its normal screen timeout.
 - **Game input while open** (System tab): XInput can't be withheld from a game, so there are three levels.
   - *Shared:* the panel never takes focus and the game gets every press too.
   - *Focus:* the panel takes the foreground while it is open and hands it back on close. Games that ignore the controller in the background stop reacting; some keep reading it, and exclusive-fullscreen games minimize.

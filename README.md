@@ -10,6 +10,7 @@ Quick settings for the **Acer Predator Atlas 8**: power limits, fans and an FPS 
 - FPS cap (Intel driver limiter, DirectX 9 and 11 games) and an in-game FPS counter
 - Controller rumble strength and vibration type
 - Controller and touch navigation; shows over borderless games
+- The Predator button also wakes the screen when it is off
 
 ## Install
 
