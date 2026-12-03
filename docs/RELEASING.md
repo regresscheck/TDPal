@@ -17,14 +17,10 @@ Release binaries are only ever built by this workflow, never on a developer mach
 
 ## Code signing
 
-TDPal is applying for free code signing from [SignPath Foundation](https://signpath.org). Until that is approved, releases are unsigned, and Windows Smart App Control can block them.
+Releases are not code-signed. Windows SmartScreen warns about the setup and Smart App Control blocks it; the README's FAQ tells users what to do.
 
-Once the SignPath project exists, the workflow gets these steps (SignPath's `signpath/github-action-submit-signing-request` action, with the organization ID, project slug, signing policy and an API token stored as repository secrets):
+If a signing certificate becomes available, three files have to be signed, in this order:
 
-1. Build `bin\TDPal.exe` and upload it as an artifact; submit it for signing and wait for the approved, signed file.
-2. Build the installer with the signed `TDPal.exe`. The Inno Setup uninstaller (`unins000.exe`) has to be signed too, or Smart App Control can block uninstalling: Inno Setup's `SignedUninstaller` / `SignedUninstallerDir` let a signed uninstaller from a previous signing round be reused, so the uninstaller goes through the same signing request as the app.
-3. Submit the finished `TDPal-<version>-setup.exe` for signing and attach the signed file to the release.
-
-Every signing request is approved by hand in SignPath by an approver (see "Code signing policy" in the README).
-
-SignPath's configuration must require the file metadata the build produces: product name `TDPal`, and the same product version on every signed file of a release. `build.ps1` and the installer script both take the version from `VERSION` (or the tag), so they match.
+1. `bin\TDPal.exe`.
+2. The Inno Setup uninstaller (`unins000.exe`), or Smart App Control can block uninstalling: Inno Setup's `SignedUninstaller` / `SignedUninstallerDir` let a signed uninstaller be reused when the installer is built with the signed `TDPal.exe`.
+3. The finished `TDPal-<version>-setup.exe`.

@@ -1,47 +1,82 @@
 # TDPal
 
-Quick settings for the **Acer Predator Atlas 8**: power limits, fans and an FPS cap in a panel you open with the Predator button. A lightweight alternative to PredatorSense.
+A small settings panel for the **Acer Predator Atlas 8**. Press the Predator button and it opens over whatever you're doing. I made it for my own Atlas because I wanted lower power limits than PredatorSense gives, and I use it instead of PredatorSense now.
 
-## Features
+![The TDPal panel open over a game](docs/images/panel-in-game.png)
+
+## What it's good for
+
+### Waking the screen
+
+The power button on the Atlas 8 often doesn't bring the screen back once it has turned off. That's Acer's bug and hopefully they fix it. Until then, TDPal makes the Predator button wake the screen.
+
+### Running at 8 W
+
+PredatorSense won't go under 10 W. TDPal goes down to 8 W, one watt at a time.
+
+There's also a CPU boost switch. Turning boost off drops power and heat a lot, and light games still run at the same frame rate.
+
+Here's the same game at 61 FPS, first in Acer's Quiet mode and then at 8 W with boost off:
+
+| Quiet | Manual, 8 W, CPU boost off |
+|:---:|:---:|
+| ![Quiet mode with CPU boost on](docs/images/quiet-boost-on.png) | ![Manual at 8 W with CPU boost off](docs/images/manual-8w-boost-off.png) |
+| 17.3 W, 82 °C, 5 h 33 m left | 9.1 W, 39 °C, 9 h 14 m left |
+
+That's a light 2D game. Heavy games need more watts than that to hold their frame rate. Also, Quiet had the fans stopped and Manual keeps them spinning slowly, which is part of the temperature gap.
+
+### A panel that stays out of the way
+
+It opens over the desktop and over games, and you can use it with the controller or by touch. When it's closed it barely does anything in the background.
+
+What else is in there:
 
 - Acer's Quiet, Balanced, Turbo and Manual modes
-- In Manual, sustained and boost power limits from 8 W
-- CPU boost switch: turning turbo off saves several watts, most in light games
-- Fans on Auto, Max or a fixed speed, with a temperature guard
-- FPS cap (Intel driver limiter, DirectX 9 and 11 games) and an in-game FPS counter
-- Battery charge limit switch: stop charging at 80 %, or charge fully before a trip
-- Screen refresh rate switch: 60 Hz or the screen's highest rate
-- Controller rumble strength and vibration type
-- Controller and touch navigation; shows over borderless games
-- The Predator button also wakes the screen when it is off (can be switched off)
+- Fan speed: Auto, Max or whatever you set
+- FPS cap and an FPS counter
+- Stop charging at 80 % to go easy on the battery
+- 60 Hz / max refresh rate switch
+- Rumble strength
 
 ## Install
 
-Download `TDPal-<version>-setup.exe` from [Releases](https://github.com/regresscheck/TDPal/releases) and run it. Newer versions upgrade in place. Uninstall from Settings → Apps.
+1. Go to [Releases](https://github.com/regresscheck/TDPal/releases/latest).
+2. Under Assets, download the file ending in `-setup.exe`.
+3. Run it. Windows asks for admin rights, say yes.
 
-TDPal runs only on the Acer Predator Atlas 8. Releases are not code-signed yet, so Smart App Control may block the setup.
+Then press the Predator button.
 
-## What it changes on your PC
+Windows will probably warn you, because TDPal isn't signed. Certificates cost money and this is a free project. If you see "Windows protected your PC", click **More info** and then **Run anyway**. If Smart App Control blocks it, see the FAQ.
 
-- Power mode, Manual's power limits and, if you switch them, the battery charge limit and the screen's refresh rate. These stay as you last set them.
-- Fan speeds, the Intel driver's FPS cap and, with CPU boost off, "maximum processor state" in your Windows power plan. These are restored when TDPal exits or is uninstalled.
-- Controller vibration settings, saved in the controller.
-- Optional: a sign-in task that starts TDPal, and turning off Acer's service so the Predator button no longer opens PredatorSense. Both are undone on uninstall.
+It only runs on the Atlas 8. To get rid of it, uninstall it like any other app in Settings → Apps.
 
-## Privacy
+## FAQ
 
-This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
+### Does it replace PredatorSense?
 
-## Code signing policy
+Yes. PredatorSense stays installed though, and out of the box the Predator button still opens it too. There's a switch for that on the System tab.
 
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). (Applied for; releases are unsigned until approved.)
+### Smart App Control blocked the install
 
-- Only files built from this repository by GitHub Actions are signed.
-- Committers, reviewers and approvers: [@regresscheck](https://github.com/regresscheck)
+Smart App Control blocks every app that isn't signed or already well known to Microsoft, and it has no "allow this one" button. The only way to install TDPal is to turn it off: **Windows Security → App & browser control → Smart App Control settings → Off**.
 
-## Building
+That turns the protection off for everything, not just TDPal, so think about whether you're fine with that. Recent Windows 11 versions let you turn it back on later, older ones wanted a Windows reset. [Microsoft's page about it](https://support.microsoft.com/windows/smart-app-control-faq-285ea03d-fa88-4d56-882e-6698afdb7003).
 
-See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+### The panel doesn't show up over my game
+
+The game is in exclusive fullscreen. Switch it to borderless or windowed.
+
+### The FPS cap doesn't do anything
+
+It only works in DirectX 9 and 11 games.
+
+### What does it change on my PC?
+
+The installer shows the full list before it does anything. Fans, the FPS cap and CPU boost go back to normal when you exit or uninstall TDPal. Power mode, charge limit, refresh rate and rumble stay how you left them. It never connects to the internet.
+
+### I want a feature / I found a bug
+
+Open an [issue](https://github.com/regresscheck/TDPal/issues).
 
 ## License
 

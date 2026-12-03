@@ -37,7 +37,7 @@ OutputBaseFilename=TDPal-{#AppVersion}-setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
-; Shown before installing: what TDPal changes on the PC (SignPath Foundation requires system changes to be announced).
+; Shown before installing: what TDPal changes on the PC.
 InfoBeforeFile=before-install.txt
 UninstallDisplayName={#AppName}
 UninstallDisplayIcon={app}\{#AppExe}
