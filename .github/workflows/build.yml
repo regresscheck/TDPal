@@ -1,8 +1,7 @@
 # Builds TDPal from source on every push and pull request, and drafts a GitHub release for version tags (v1.2.3).
 # Release binaries come only from this workflow, so they can be traced to the commit they were built from.
 #
-# Code signing (SignPath Foundation) is not wired in yet: it is added once the project is approved, see
-# "Code signing" in docs/RELEASING.md. Until then the artifacts and releases are unsigned.
+# The artifacts and releases are not code-signed, see "Code signing" in docs/RELEASING.md.
 name: Build
 
 on:
