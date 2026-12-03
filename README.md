@@ -13,7 +13,7 @@ Quick settings for the **Acer Predator Atlas 8**: power limits, fans and an FPS 
 - Screen refresh rate switch: 60 Hz or the screen's highest rate
 - Controller rumble strength and vibration type
 - Controller and touch navigation; shows over borderless games
-- The Predator button also wakes the screen when it is off
+- The Predator button also wakes the screen when it is off (can be switched off)
 
 ## Install
 

@@ -223,6 +223,12 @@ namespace TDPal
                 Sub = delegate { return SwitchFailed ? "Failed, try again" : null; },
                 SubLevel = delegate { return Level.Error; },
             });
+            system.Rows.Add(new Row
+            {
+                Type = RowType.Toggle, Id = "s.wake", Label = "Wake screen with Predator button",
+                On = delegate { return core.WakeOnButton; },
+                SetOn = delegate(bool v) { if (v != core.WakeOnButton) core.SetWakeOnButton(v); },
+            });
             if (core.ChargeLimitOk)
             {
                 system.Rows.Add(Section("Battery", null));

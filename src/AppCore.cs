@@ -71,6 +71,7 @@ namespace TDPal
             PredatorSenseOnButton = !AcerService.IsDisabled();
             ShowFpsCounter = Settings.ReadBool("fps_counter", false);
             GameInput = Clamp(Settings.ReadInt("game_input", InputBlock), InputShared, InputBlock);
+            WakeOnButton = Settings.ReadBool("wake_on_button", true);
             if (!ProfileStore.Exists(DefaultName)) ProfileStore.Save(DefaultName, FromHardware());
             Current = Sanitize(ProfileStore.Load(DefaultName));
             AppLog.Write("start, pid " + Process.GetCurrentProcess().Id + "; profile " + ModeName(Current.Mode) + " " + Current.Pl1 + "/" + Current.Pl2 +
@@ -406,6 +407,17 @@ namespace TDPal
         {
             GameInput = Clamp(mode, InputShared, InputBlock);
             Settings.WriteInt("game_input", GameInput);
+            RaiseChanged();
+        }
+
+        // The Predator button turns the screen on when it is off (OverlayForm.PredatorPressed).
+        public bool WakeOnButton { get; private set; }
+
+        public void SetWakeOnButton(bool on)
+        {
+            WakeOnButton = on;
+            Settings.WriteBool("wake_on_button", on);
+            AppLog.Write("wake the screen with the Predator button " + (on ? "on" : "off"));
             RaiseChanged();
         }
 

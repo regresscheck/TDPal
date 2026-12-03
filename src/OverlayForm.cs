@@ -158,6 +158,7 @@ namespace TDPal
         public void PredatorPressed()
         {
             if (!screenOff) { Toggle(); return; }
+            if (!core.WakeOnButton) return;
             int status = Native.DisplayBurst();
             AppLog.Write("Predator button with the screen off: waking the screen" + (status != 0 ? " failed, status 0x" + status.ToString("X8") : ""));
             wakePending = status == 0;
