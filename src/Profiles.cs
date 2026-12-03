@@ -13,6 +13,7 @@ namespace TDPal
         public int Fan1 = 30;     // percent (Custom only)
         public int Fan2 = 30;
         public int FpsCap = 0;    // Intel driver frame limit (global); 0 = off
+        public bool CpuBoost = true; // false: no turbo frequencies (power plan, see CpuBoost)
 
         public Profile Clone() { return (Profile)MemberwiseClone(); }
     }
@@ -45,6 +46,7 @@ namespace TDPal
             if (v.TryGetValue("fan1", out x)) p.Fan1 = x;
             if (v.TryGetValue("fan2", out x)) p.Fan2 = x;
             if (v.TryGetValue("fps", out x)) p.FpsCap = x;
+            if (v.TryGetValue("boost", out x)) p.CpuBoost = x != 0;
             return p;
         }
 
@@ -54,7 +56,8 @@ namespace TDPal
             File.WriteAllLines(FileFor(name), new[]
             {
                 "mode=" + p.Mode, "pl1=" + p.Pl1, "pl2=" + p.Pl2,
-                "fanmode=" + p.FanMode, "fan1=" + p.Fan1, "fan2=" + p.Fan2, "fps=" + p.FpsCap
+                "fanmode=" + p.FanMode, "fan1=" + p.Fan1, "fan2=" + p.Fan2, "fps=" + p.FpsCap,
+                "boost=" + (p.CpuBoost ? 1 : 0)
             });
         }
 
@@ -114,7 +117,14 @@ namespace TDPal
             catch { return fallback; }
         }
 
-        static readonly object writeGate = new object(); // writes come from the UI thread and from PadCapture's worker
+        public static Dictionary<string, int> ReadAll()
+        {
+            try { if (File.Exists(File_)) return ProfileStore.ReadInts(File_); }
+            catch { }
+            return new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        static readonly object writeGate = new object(); // writes come from the UI thread and from worker threads
 
         public static void WriteInt(string key, int value)
         {

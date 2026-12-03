@@ -3,11 +3,11 @@
 ;
 ; - Per-machine install to Program Files; the fixed AppId makes a newer setup upgrade the installed copy in place.
 ; - Before files are replaced, the running TDPal is asked to exit normally ("TDPal.exe --exit"), so fans
-;   and the FPS cap are put back; Restart Manager closes it only if that did not work.
+;   the FPS cap and CPU boost are put back; Restart Manager closes it only if that did not work.
 ; - "Start with Windows" is a logon task with highest privileges (TDPal needs administrator rights for fan
 ;   control), so it starts at sign-in without a UAC prompt. The app creates and removes the task itself.
 ; - Uninstall runs "TDPal.exe --cleanup" (exit, remove the task, turn Acer's service back on if TDPal turned it off,
-;   reset fans and the FPS cap) and offers to delete the settings folder.
+;   reset fans, the FPS cap and CPU boost) and offers to delete the settings folder.
 ; - Setup refuses to run on PCs other than the Acer Predator Atlas 8.
 
 #define AppName "TDPal"

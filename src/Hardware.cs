@@ -280,6 +280,7 @@ namespace TDPal
         void Loop()
         {
             var b = new byte[3];
+            int lastPress = Environment.TickCount - 1000;
             while (!stopping)
             {
                 FileStream s;
@@ -296,6 +297,11 @@ namespace TDPal
                 if (n <= 0) { CloseStream(); Thread.Sleep(500); continue; } // device gone (e.g. after standby): reopen
                 if (n >= 2 && b[0] == 0x37 && b[1] == 0x81)
                 {
+                    // A second report this soon after the first is not a second press: it would close the panel
+                    // that just opened. Logged, to see whether the button really does this.
+                    int now = Environment.TickCount, gap = now - lastPress;
+                    lastPress = now;
+                    if (gap >= 0 && gap < 250) { AppLog.Write("Predator button: ignored a second report after " + gap + " ms"); continue; }
                     EventHandler handler = PredatorPressed;
                     try { if (handler != null) handler(this, EventArgs.Empty); }
                     catch { } // a failing handler must not stop the listener

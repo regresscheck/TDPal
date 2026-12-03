@@ -5,7 +5,7 @@ using System.Threading;
 
 namespace TDPal
 {
-    // Holds the profile, applies it to the hardware (EC, fans, Intel driver FPS cap), and runs the fan guard.
+    // Holds the profile, applies it to the hardware (EC, fans, Intel driver FPS cap, CPU boost), and runs the fan guard.
     // (Per-game profiles were removed for now; only "default" is used.)
     internal sealed class AppCore : IDisposable
     {
@@ -80,6 +80,7 @@ namespace TDPal
 
             ApplyAsync();
             RefreshVibration();
+            RefreshChargeLimit();
         }
 
         public static string ModeName(int m)
@@ -259,9 +260,11 @@ namespace TDPal
                         }
                     }
                     if (FrameLimitOk && !frameLimit.Set(p.FpsCap)) error = "FPS cap write failed";
+                    if (!(p.CpuBoost ? CpuBoost.Restore() : CpuBoost.TurnOff())) error = "CPU boost write failed";
                     LastError = error;
                     AppLog.Write("apply " + ModeName(p.Mode) + (p.Mode == 3 ? " " + p.Pl1 + "/" + manualX + "/" + Math.Max(p.Pl1, p.Pl2) + " W" : "") +
-                        ", fans " + FanModeName(guard ? Fans.Auto : p.FanMode) + (error != null ? " - " + error : "") + "; EC now " + DescribeEc());
+                        ", fans " + FanModeName(guard ? Fans.Auto : p.FanMode) + (p.CpuBoost ? "" : ", CPU boost off") +
+                        (error != null ? " - " + error : "") + "; EC now " + DescribeEc());
                 }
                 catch (Exception ex) { LastError = ex.Message; AppLog.Write("apply failed: " + ex.Message); }
             }
@@ -293,6 +296,12 @@ namespace TDPal
                     if (!Monitor.TryEnter(applyGate)) return; // an apply is running
                     try
                     {
+                        // The power plan: another program, or Windows switching plans, can bring turbo back.
+                        if (!p.CpuBoost && !CpuBoost.IsOff())
+                        {
+                            AppLog.Write("power plan changed outside the app; turning CPU boost off again");
+                            CpuBoost.TurnOff();
+                        }
                         int m = ec.GetMode();
                         if (m < 0) return;
                         string diff = null;
@@ -407,6 +416,56 @@ namespace TDPal
             RaiseChanged();
         }
 
+        // ---- Battery charge limit (kept by the firmware, not in the app's profile) ----
+        readonly ChargeLimit chargeLimit = new ChargeLimit();
+        readonly object chargeGate = new object();
+        int chargeGeneration;
+        bool chargeLogged;
+        public bool ChargeLimitOk { get; private set; }
+        public bool ChargeLimitOn { get; private set; }
+
+        // Reads the device's current setting (e.g. after PredatorSense changed it). Runs off the UI thread.
+        public void RefreshChargeLimit()
+        {
+            int gen = chargeGeneration;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                bool on, ok;
+                lock (chargeGate) ok = chargeLimit.Read(out on);
+                if (!chargeLogged) { chargeLogged = true; AppLog.Write("charge limit: " + (!ok ? "not available" : on ? "on (80 %)" : "off")); }
+                if (gen != chargeGeneration) return; // a newer change from the panel wins
+                bool changed = ok != ChargeLimitOk || on != ChargeLimitOn;
+                ChargeLimitOk = ok; ChargeLimitOn = on;
+                if (changed) RaiseChanged();
+            });
+        }
+
+        // The panel shows the new state at once; the device is asked afterwards, and what it then reports is shown.
+        public void SetChargeLimit(bool on)
+        {
+            if (!ChargeLimitOk) return;
+            ChargeLimitOn = on;
+            int gen = ++chargeGeneration;
+            RaiseChanged();
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                bool now, read;
+                int code;
+                lock (chargeGate)
+                {
+                    code = chargeLimit.Set(on);
+                    read = chargeLimit.Read(out now);
+                }
+                bool ok = read && now == on;
+                AppLog.Write("charge limit " + (on ? "on" : "off") + (ok ? "" : " - not taken (return " + code + ", device reports " + (!read ? "nothing" : now ? "on" : "off") + ")"));
+                if (gen != chargeGeneration) return;
+                if (read) ChargeLimitOn = now;
+                if (!ok) LastError = "charge limit write failed";
+                else if (LastError == "charge limit write failed") LastError = null;
+                RaiseChanged();
+            });
+        }
+
         // PredatorSense reacts to the Predator button only while Acer's central service runs.
         public bool PredatorSenseOnButton { get; private set; }
         public bool PredatorSenseSwitching { get; private set; }
@@ -438,16 +497,51 @@ namespace TDPal
             });
         }
 
+        // The 2 s tick does only what someone needs. Sensors are read while the panel is open (its status header)
+        // or the fans are on Custom (fan guard, which has to stay quick); otherwise only the EC drift check runs,
+        // every ~6 s. With the screen off and no custom fans that drops to one drift check a minute.
+        public bool PanelOpen { get; private set; }
+        bool screenOff;
+        int offTick;
+
+        public void SetPanelOpen(bool open)
+        {
+            if (open == PanelOpen) return;
+            PanelOpen = open;
+            if (!open) return;
+            sensors.PackageWatts();                               // start a fresh measuring window
+            deviceWattsFast = deviceWattsSlow = double.NaN;       // the averages are from the last time it was open
+            guardTimer.Stop(); guardTimer.Interval = 300; guardTimer.Start(); // first values soon, then every 2 s
+        }
+
+        public void SetScreenOff(bool off)
+        {
+            if (screenOff && !off) verifyTick = 2; // check the EC on the first tick after the screen comes back
+            screenOff = off;
+        }
+
         void CheckGuard()
         {
-            lastWatts = sensors.PackageWatts();
-            int t = fans.ReadSensor(0x01);
-            lastTemp = t > 0 && t < 130 ? t : double.NaN;
-            lastRpm1 = fans.ReadSensor(0x04);
-            lastRpm2 = fans.ReadSensor(0x08);
-            UpdateBattery();
+            if (guardTimer.Interval != 2000) guardTimer.Interval = 2000;
+            bool guarding = Current.FanMode == Fans.Custom;
+            if (screenOff && !guarding)
+            {
+                // Screen off: only the drift check, once a minute. Not zero, so a missed "screen on" notice
+                // cannot leave the app idle for good.
+                if (++offTick % 30 == 0 && !applyTimer.Enabled) VerifyAsync();
+                return;
+            }
+            if (PanelOpen || guarding)
+            {
+                lastWatts = sensors.PackageWatts();
+                int t = fans.ReadSensor(0x01);
+                lastTemp = t > 0 && t < 130 ? t : double.NaN;
+                lastRpm1 = fans.ReadSensor(0x04);
+                lastRpm2 = fans.ReadSensor(0x08);
+                UpdateBattery();
+            }
             bool wasActive = FanGuardActive;
-            if (Current.FanMode != Fans.Custom) FanGuardActive = false;
+            if (!guarding) FanGuardActive = false;
             else
             {
                 bool lowFans = Math.Max(Current.Fan1, Current.Fan2) < 40;
@@ -459,11 +553,12 @@ namespace TDPal
             }
             if (wasActive != FanGuardActive) ApplyAsync();
             else if (++verifyTick % 3 == 0 && !applyTimer.Enabled) VerifyAsync(); // every ~6 s, not while a change is pending
-            RaiseChanged();
+            if (PanelOpen || wasActive != FanGuardActive) RaiseChanged();
         }
 
-        // On exit: fans back to Auto so nothing is left at a custom (possibly 0 %) speed, and the driver's FPS cap
-        // back to what it was before the app first ran. The power mode stays as it is.
+        // On exit: fans back to Auto so nothing is left at a custom (possibly 0 %) speed, the driver's FPS cap
+        // back to what it was before the app first ran, and CPU boost back on (neither has a switch in Windows'
+        // own settings). The power mode stays as it is.
         public void Dispose()
         {
             applyTimer.Stop(); guardTimer.Stop();
@@ -472,6 +567,7 @@ namespace TDPal
             {
                 try { if (FansOk) fans.SetMode(Fans.Auto); } catch { }
                 try { frameLimit.RestoreOriginal(); } catch { }
+                try { CpuBoost.Restore(); } catch { }
             }
             if (vibTimer != null && vibTimer.Enabled) { vibTimer.Stop(); lock (vibGate) pad.Write(VibLeft, VibRight, MotorType); } // pending change
             pad.Dispose();
@@ -485,6 +581,7 @@ namespace TDPal
         {
             try { var f = new Fans(); if (f.Available) f.SetMode(Fans.Auto); } catch { }
             try { using (var fl = new FrameLimit()) fl.RestoreOriginal(); } catch { }
+            try { CpuBoost.Restore(); } catch { }
         }
     }
 }

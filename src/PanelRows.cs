@@ -14,7 +14,7 @@ namespace TDPal
         public RowType Type;
         public string Id;                 // stable within its tab: keeps focus across rebuilds
         public string Label = "";
-        public Func<string> Sub;          // slider/toggle: grey text; stacked segment: describes the selection
+        public Func<string> Sub;          // slider: grey text; toggle: red error text in place of On / Off; stacked segment: describes the selection
         public Func<Level> SubLevel;
         public Func<bool> Enabled;        // null = enabled. Disabled rows are greyed and skipped.
         public Func<bool> Warn;           // amber state (fan guard, value pushed by another setting)
@@ -49,7 +49,7 @@ namespace TDPal
         public Action<bool> SetOn;
 
         // Action button caption / info value
-        public string Button;
+        public string Button = "";
         public Func<string> Value;
         public Func<Level> ValueLevel;
 
@@ -139,6 +139,12 @@ namespace TDPal
                 power.Rows.Add(Pl1Row("p.pl1"));
                 power.Rows.Add(Pl2Row("p.pl2"));
             }
+            power.Rows.Add(new Row
+            {
+                Type = RowType.Toggle, Id = "p.boost", Label = "CPU boost",
+                On = delegate { return P.CpuBoost; },
+                SetOn = delegate(bool v) { if (v != P.CpuBoost) Update(p => p.CpuBoost = v); },
+            });
             power.Rows.Add(Section("Cooling", delegate
             {
                 return !core.FansOk ? "Fan control unavailable" : core.FanGuardActive ? "Fan guard on" : null;
@@ -200,6 +206,16 @@ namespace TDPal
                 SubLevel = delegate { return Level.Error; },
             });
             system.Rows.Add(Note("Starts or stops a Windows service. Takes a few seconds.", Level.Normal));
+            if (core.ChargeLimitOk)
+            {
+                system.Rows.Add(Section("Battery", AllGames));
+                system.Rows.Add(new Row
+                {
+                    Type = RowType.Toggle, Id = "s.charge", Label = "Limit charge to 80%",
+                    On = delegate { return core.ChargeLimitOn; },
+                    SetOn = delegate(bool v) { if (v != core.ChargeLimitOn) core.SetChargeLimit(v); },
+                });
+            }
             system.Rows.Add(Section("Controller", AllGames));
             system.Rows.Add(new Row
             {

@@ -131,6 +131,7 @@ namespace TDPal
                     bool off = Marshal.ReadInt32(m.LParam, 20) == 0;
                     if (off != screenOff) AppLog.Write(off ? "screen off" : "screen on");
                     screenOff = off;
+                    core.SetScreenOff(off);
                     if (!off && wakePending) { wakePending = false; wakeTimer.Start(); }
                 }
             }
@@ -223,6 +224,7 @@ namespace TDPal
         {
             core.RefreshPredatorSenseState();
             core.RefreshVibration(); // pick up changes made in PredatorSense
+            core.RefreshChargeLimit();
             tabFocus = false;
             Rebuild();
             PlaceOnScreen();
@@ -232,6 +234,7 @@ namespace TDPal
             prevMouseDown = true;
             padTimer.Start();
             SyncCapture();
+            core.SetPanelOpen(true);
         }
 
         public void HidePanel()
@@ -241,6 +244,7 @@ namespace TDPal
             closeOnRelease = false;
             ReleaseCapture();
             Hide();
+            core.SetPanelOpen(false);
         }
 
         // "Game input while open" (AppCore.GameInput). Focus: the panel is the foreground window while it is open
