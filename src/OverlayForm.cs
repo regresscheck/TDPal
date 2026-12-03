@@ -884,13 +884,13 @@ namespace TDPal
             }
         }
 
+        static readonly string Version = Application.ProductVersion;
+
         void PaintFooter(Graphics g, Row focused)
         {
             float y = H - 28;
             using (var pen = new Pen(Line, 1)) g.DrawLine(pen, 0, y + .5f, W, y + .5f);
             float mid = y + 14;
-            Tracked(g, "TDPAL", f11b, Text2, 12, mid, .9f);
-
             var hints = new List<KeyValuePair<string, string>>();
             if (focused != null || tabFocus) hints.Add(new KeyValuePair<string, string>("↕", "Move"));
             if (tabFocus) hints.Add(new KeyValuePair<string, string>("↔", "Tab"));
@@ -909,6 +909,8 @@ namespace TDPal
                 KeyCap(g, hints[i].Key, x, mid);
                 x -= 12;
             }
+            float nx = 12 + Tracked(g, "TDPAL", f11b, Text2, 12, mid, .9f) + 6;
+            if (nx + TextW(g, Version, f11) <= x) Txt(g, Version, f11, Text3, new RectangleF(nx, y, x - nx + 2, 28), StringAlignment.Near); // dropped when the hints need the room
         }
 
         void PaintRow(Graphics g, Row r, RectangleF b, bool focused)
