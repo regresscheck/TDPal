@@ -181,6 +181,24 @@ namespace TDPal
 
         [DllImport("user32.dll", SetLastError = true)] internal static extern uint SendInput(uint count, INPUT[] inputs, int size);
 
+        // ---- the panel's back buffer: a 32-bit DIB that GDI+ draws into and GDI copies to the window ----
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct BITMAPINFOHEADER
+        {
+            public int biSize, biWidth, biHeight;
+            public short biPlanes, biBitCount;
+            public int biCompression, biSizeImage, biXPelsPerMeter, biYPelsPerMeter, biClrUsed, biClrImportant;
+        }
+
+        [DllImport("gdi32.dll")] internal static extern IntPtr CreateCompatibleDC(IntPtr dc);
+        [DllImport("gdi32.dll")] internal static extern IntPtr CreateDIBSection(IntPtr dc, ref BITMAPINFOHEADER info, uint usage, out IntPtr bits, IntPtr section, uint offset);
+        [DllImport("gdi32.dll")] internal static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
+        [DllImport("gdi32.dll")] internal static extern bool DeleteObject(IntPtr obj);
+        [DllImport("gdi32.dll")] internal static extern bool DeleteDC(IntPtr dc);
+        [DllImport("gdi32.dll")] internal static extern bool BitBlt(IntPtr dst, int x, int y, int w, int h, IntPtr src, int sx, int sy, int rop);
+        [DllImport("user32.dll")] internal static extern bool GetPointerType(uint pointerId, out int pointerType); // 2 = touch
+        internal const int SRCCOPY = 0x00CC0020;
+
         // ---- screen state ----
         // WM_POWERBROADCAST / PBT_POWERSETTINGCHANGE with this setting reports the screen: 0 off, 1 on, 2 dimmed.
         internal static Guid ConsoleDisplayState = new Guid("6FE69556-704A-47A0-8F24-C28D936FDA47");

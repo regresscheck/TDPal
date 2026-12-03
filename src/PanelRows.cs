@@ -13,8 +13,9 @@ namespace TDPal
     {
         public RowType Type;
         public string Id;                 // stable within its tab: keeps focus across rebuilds
-        public string Label = "";
+        public string Label = "";               // note: {A} draws that button as a key cap
         public Func<string> Sub;          // slider: grey text; toggle: red error text in place of On / Off; stacked segment: describes the selection
+        public string Hint;               // toggle: grey description under the label (56 high); the same whether on or off
         public Func<Level> SubLevel;
         public Func<bool> Enabled;        // null = enabled. Disabled rows are greyed and skipped.
         public Func<bool> Warn;           // amber state (fan guard, value pushed by another setting)
@@ -77,6 +78,7 @@ namespace TDPal
                     case RowType.Divider: return 13;
                     case RowType.Slider: return Prominent ? 56 : 44;
                     case RowType.Segment: return Stacked ? 72 : 44;
+                    case RowType.Toggle: return Hint != null ? 56 : 44;
                     default: return 44;
                 }
             }
@@ -95,7 +97,6 @@ namespace TDPal
     {
         static readonly int[] ModeValues = { 2, 0, 1, 3 };
         static readonly string[] ModeLabels = { "Quiet", "Balanced", "Turbo", "Manual" };
-        static readonly string[] ModeHints = { "Quietest preset", "Preset", "Fastest preset", "Your power limits" };
         static readonly int[] FanValues = { Fans.Auto, Fans.Max, Fans.Custom };
         static readonly string[] FanLabels = { "Auto", "Max", "Custom" };
 
@@ -122,13 +123,13 @@ namespace TDPal
             bool custom = AppCore.HasCustomLimits(P.Mode);
 
             var quick = new Tab("Quick", false);
-            quick.Rows.Add(Section("This game", ScopeProfile));
+            quick.Rows.Add(Section("Performance", ScopeProfile)); // "This game" once there are per-game profiles
             quick.Rows.Add(ModeRow("q.mode"));
             if (custom) { quick.Rows.Add(Pl1Row("q.pl1")); quick.Rows.Add(Pl2Row("q.pl2")); }
             quick.Rows.Add(Divider()); // power above, frame rate below
             quick.Rows.Add(FpsRow("q.fps"));
             if (!core.EcOk && !core.FrameLimitOk)
-                quick.Rows.Add(Note("Nothing on Quick works without the EC. LB / RB still reach the other tabs.", Level.Error));
+                quick.Rows.Add(Note("Nothing here works without the EC, {LB} {RB} still reach the other tabs", Level.Error));
             tabs.Add(quick);
 
             var power = new Tab("Power", true);
@@ -142,6 +143,7 @@ namespace TDPal
             power.Rows.Add(new Row
             {
                 Type = RowType.Toggle, Id = "p.boost", Label = "CPU boost",
+                Hint = "Short bursts of extra CPU speed, uses more power",
                 On = delegate { return P.CpuBoost; },
                 SetOn = delegate(bool v) { if (v != P.CpuBoost) Update(p => p.CpuBoost = v); },
             });
@@ -156,21 +158,32 @@ namespace TDPal
                 power.Rows.Add(PercentRow("p.fan1", "Fan 1", delegate { return P.Fan1; }, delegate(int v) { Update(p => p.Fan1 = v); }, FansEnabled));
                 power.Rows.Add(PercentRow("p.fan2", "Fan 2", delegate { return P.Fan2; }, delegate(int v) { Update(p => p.Fan2 = v); }, FansEnabled));
             }
-            if (guard) power.Rows.Add(Note("Locked to Auto while the guard is on.", Level.Warn));
-            else if (P.Mode == 3 && P.FanMode == Fans.Custom) power.Rows.Add(Note("In Manual the fans run above ~42 °C", Level.Normal));
+            if (!guard && P.Mode == 3 && P.FanMode == Fans.Custom) power.Rows.Add(Note("In Manual mode the fans start at about 42 °C anyway", Level.Normal));
             tabs.Add(power);
 
             var display = new Tab("Display", true);
             display.Rows.Add(Section("Frame rate", delegate { return core.FrameLimitOk ? "Saved to " + ProfileName : "FPS cap unavailable"; },
                 delegate { return core.FrameLimitOk ? Level.Normal : Level.Warn; }));
             display.Rows.Add(FpsRow("d.fps"));
-            display.Rows.Add(Note("Intel driver cap. Works in DirectX 9 and 11 games only. Slide fully right for Off.", Level.Normal));
+            display.Rows.Add(Note("Works in DirectX 9 and 11 games only", Level.Normal));
             display.Rows.Add(new Row
             {
                 Type = RowType.Toggle, Id = "d.counter", Label = "Show FPS counter in game",
                 On = delegate { return core.ShowFpsCounter; },
                 SetOn = delegate(bool v) { if (v != core.ShowFpsCounter) core.SetShowFpsCounter(v); },
             });
+            if (core.RefreshChoices.Length > 1)
+            {
+                int[] hz = core.RefreshChoices;
+                display.Rows.Add(Section("Screen", AllGames));
+                display.Rows.Add(new Row
+                {
+                    Type = RowType.Segment, Id = "d.hz", Label = "Refresh rate",
+                    Options = Array.ConvertAll(hz, x => x + " Hz"),
+                    Selected = delegate { return Array.IndexOf(hz, core.RefreshHz); },
+                    Select = delegate(int i) { if (hz[i] != core.RefreshHz) core.SetRefreshRate(hz[i]); },
+                });
+            }
             tabs.Add(display);
 
             if (core.PadOk)
@@ -179,8 +192,7 @@ namespace TDPal
                 rumble.Rows.Add(Section("Intensity", AllGames));
                 rumble.Rows.Add(MotorRow("r.left", "Left grip", true));
                 rumble.Rows.Add(MotorRow("r.right", "Right grip", false));
-                rumble.Rows.Add(Note("The controller buzzes briefly after each change. A repeats the test.", Level.Normal));
-                rumble.Rows.Add(Section("Feel", null));
+                rumble.Rows.Add(Section("Feel", AllGames));
                 rumble.Rows.Add(new Row
                 {
                     Type = RowType.Segment, Id = "r.type", Label = "Vibration type", Stacked = true,
@@ -194,7 +206,13 @@ namespace TDPal
             }
 
             var system = new Tab("System", false);
-            system.Rows.Add(Section("Predator button", AllGames));
+            system.Rows.Add(Section("General", null));
+            system.Rows.Add(new Row
+            {
+                Type = RowType.Toggle, Id = "s.startup", Label = "Start with Windows",
+                On = delegate { return core.StartWithWindows; },
+                SetOn = delegate(bool v) { if (v != core.StartWithWindows) core.SetStartWithWindows(v); },
+            });
             system.Rows.Add(new Row
             {
                 Type = RowType.Toggle, Id = "s.ps", Label = "PredatorSense on Predator button",
@@ -202,16 +220,16 @@ namespace TDPal
                 Busy = delegate { return core.PredatorSenseSwitching; },
                 BusyText = delegate { return core.PredatorSenseOnButton ? "Stopping…" : "Starting…"; },
                 SetOn = delegate(bool v) { if (v != core.PredatorSenseOnButton && !core.PredatorSenseSwitching) core.SetPredatorSenseOnButton(v); },
-                Sub = delegate { return SwitchFailed ? "Failed · A retries" : null; },
+                Sub = delegate { return SwitchFailed ? "Failed, try again" : null; },
                 SubLevel = delegate { return Level.Error; },
             });
-            system.Rows.Add(Note("Starts or stops a Windows service. Takes a few seconds.", Level.Normal));
             if (core.ChargeLimitOk)
             {
-                system.Rows.Add(Section("Battery", AllGames));
+                system.Rows.Add(Section("Battery", null));
                 system.Rows.Add(new Row
                 {
                     Type = RowType.Toggle, Id = "s.charge", Label = "Limit charge to 80%",
+                    Hint = "Slows battery wear",
                     On = delegate { return core.ChargeLimitOn; },
                     SetOn = delegate(bool v) { if (v != core.ChargeLimitOn) core.SetChargeLimit(v); },
                 });
@@ -219,16 +237,16 @@ namespace TDPal
             system.Rows.Add(Section("Controller", AllGames));
             system.Rows.Add(new Row
             {
-                Type = RowType.Segment, Id = "s.input", Label = "Game input while open", Stacked = true,
-                Options = core.PadOk ? new[] { "Shared", "Focus", "Block" } : new[] { "Shared", "Focus" },
+                Type = RowType.Segment, Id = "s.input", Label = "Presses while this panel is open", Stacked = true,
+                Options = core.PadOk ? new[] { "Game too", "Take focus", "Panel only" } : new[] { "Game too", "Take focus" },
                 Selected = delegate { return Math.Min(core.GameInput, core.PadOk ? 2 : 1); },
                 Select = delegate(int i) { if (i != core.GameInput) core.SetGameInput(i); },
             });
             int input = Math.Min(core.GameInput, core.PadOk ? 2 : 1);
             system.Rows.Add(Note(
-                input == AppCore.InputShared ? "The game gets every press too." :
-                input == AppCore.InputFocus ? "The panel takes focus, so most games ignore the controller. Fullscreen games minimize; a few keep reading it." :
-                "The game gets no controller input and stays on screen. Only the d-pad, A and B work here: go up to the tabs, then left / right.", Level.Normal));
+                input == AppCore.InputShared ? "The game reacts to every press as well" :
+                input == AppCore.InputFocus ? "Most games ignore the controller, fullscreen ones minimize" :
+                "The game gets nothing, and only the d-pad, {A} and {B} work here", Level.Normal));
             system.Rows.Add(Section("Device", null));
             system.Rows.Add(Info("Embedded controller", delegate { return core.EcOk; }, "Connected", "Not found", Level.Error));
             system.Rows.Add(Info("Fan control", delegate { return core.FansOk; }, "Available", "Unavailable", Level.Warn));
@@ -278,7 +296,6 @@ namespace TDPal
                 Options = ModeLabels,
                 Selected = delegate { return Math.Max(0, Array.IndexOf(ModeValues, P.Mode)); },
                 Select = delegate(int i) { if (ModeValues[i] != P.Mode) Update(p => p.Mode = ModeValues[i]); },
-                Sub = delegate { return ModeHints[Math.Max(0, Array.IndexOf(ModeValues, P.Mode))]; },
             };
         }
 

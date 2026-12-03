@@ -59,7 +59,11 @@ namespace TDPal
             int v = ec.GetRange(2); if (v > 0) MaxPl1 = v;
             v = ec.GetRange(4); if (v > 0) MaxPl2 = v;
 
-            int hz = FrameLimit.RefreshRateHz();
+            // The FPS cap goes up to the screen's highest refresh rate, whichever rate is in use right now.
+            int[] rates = DisplayMode.Rates();
+            RefreshHz = DisplayMode.Current();
+            RefreshChoices = Choices(rates, RefreshHz);
+            int hz = rates.Length > 0 ? rates[rates.Length - 1] : FrameLimit.RefreshRateHz();
             MaxFps = hz >= 60 && hz <= 300 ? hz / FpsStep * FpsStep : 120;
 
             LoadManualX();
@@ -81,6 +85,7 @@ namespace TDPal
             ApplyAsync();
             RefreshVibration();
             RefreshChargeLimit();
+            RefreshStartup();
         }
 
         public static string ModeName(int m)
@@ -132,10 +137,9 @@ namespace TDPal
             return string.Join("  ·  ", parts.ToArray());
         }
 
-        void UpdateBattery()
+        void UpdateBattery(bool known, bool ac, int dis, int chg, int rem, int full)
         {
-            bool ac; int dis, chg, rem, full;
-            batteryKnown = sensors.ReadBattery(out ac, out dis, out chg, out rem, out full);
+            batteryKnown = known;
             if (!batteryKnown) return;
             if (ac || dis <= 0) { deviceWattsFast = deviceWattsSlow = double.NaN; } // averages restart after unplugging
             else
@@ -347,6 +351,9 @@ namespace TDPal
                 bool ok;
                 lock (vibGate) ok = pad.Read(out l, out r, out m);
                 if (gen != vibGeneration) return; // a newer change from the panel wins
+                if (ok && (!PadOk || l != VibLeft || r != VibRight || m != MotorType))
+                    AppLog.Write(PadOk ? "rumble changed outside TDPal: " + VibLeft + "/" + VibRight + " %, type " + MotorType + " -> " + l + "/" + r + " %, type " + m
+                                       : "rumble " + l + "/" + r + " %, type " + m);
                 PadOk = ok;
                 if (ok) { VibLeft = l; VibRight = r; MotorType = m; }
                 RaiseChanged();
@@ -378,6 +385,7 @@ namespace TDPal
             {
                 bool ok;
                 lock (vibGate) ok = pad.Write(l, r, m);
+                AppLog.Write("rumble set " + l + "/" + r + " %, type " + m + (ok ? "" : " - write failed"));
                 if (ok) { if (LastError == "vibration write failed") LastError = null; PadVibration.TestBuzz(); }
                 else LastError = "vibration write failed";
                 RaiseChanged();
@@ -391,7 +399,7 @@ namespace TDPal
         // controller in the background stop reacting (all buttons keep working, but exclusive-fullscreen games
         // minimize). Block: PadCapture switches the controller out of XInput instead; the game keeps the
         // foreground and gets no gamepad input, but only d-pad, A and B reach the panel.
-        public const int InputShared = 0, InputFocus = 1, InputBlock = 2;
+        public const int InputShared = 0, InputFocus = 1, InputBlock = 2; // in the panel: Game too, Take focus, Panel only
         public int GameInput { get; private set; }
 
         public void SetGameInput(int mode)
@@ -466,6 +474,71 @@ namespace TDPal
             });
         }
 
+        // ---- Screen refresh rate (Windows' own display setting, not in the app's profile) ----
+        readonly object displayGate = new object();
+        int refreshGeneration;
+        public int RefreshHz { get; private set; }
+        // What the panel offers: 60 Hz and the screen's highest rate, plus the current rate if it is another one.
+        public int[] RefreshChoices { get; private set; }
+
+        static int[] Choices(int[] rates, int current)
+        {
+            var list = new List<int>();
+            if (rates.Length > 0)
+            {
+                if (Array.IndexOf(rates, 60) >= 0) list.Add(60);
+                int top = rates[rates.Length - 1];
+                if (!list.Contains(top)) list.Add(top);
+            }
+            if (current > 0 && !list.Contains(current)) list.Add(current);
+            list.Sort();
+            return list.ToArray();
+        }
+
+        // Reads the rate and the choices again (changed in Windows' settings, or another screen was connected).
+        // Listing the modes takes 0.1-0.3 s, so it runs off the UI thread.
+        public void RefreshDisplayMode()
+        {
+            int gen = refreshGeneration;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                int[] rates = DisplayMode.Rates();
+                int current = DisplayMode.Current();
+                if (gen != refreshGeneration) return; // a newer change from the panel wins
+                int[] choices = Choices(rates, current);
+                bool changed = current != RefreshHz || string.Join(",", choices) != string.Join(",", RefreshChoices);
+                RefreshHz = current; RefreshChoices = choices;
+                if (changed) RaiseChanged();
+            });
+        }
+
+        // The panel shows the new rate at once; Windows switches the screen afterwards (it goes black for a moment),
+        // and what the screen then reports is shown.
+        public void SetRefreshRate(int hz)
+        {
+            if (hz == RefreshHz) return;
+            RefreshHz = hz;
+            int gen = ++refreshGeneration;
+            RaiseChanged();
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                int code, now;
+                lock (displayGate)
+                {
+                    if (gen != refreshGeneration) return; // switched again meanwhile: only the last choice is applied
+                    code = DisplayMode.Set(hz);
+                    now = DisplayMode.Current();
+                }
+                bool ok = code == 0 && now == hz;
+                AppLog.Write("refresh rate " + hz + " Hz" + (ok ? "" : " - not taken (result " + code + ", screen reports " + now + " Hz)"));
+                if (gen != refreshGeneration) return;
+                if (now > 0) RefreshHz = now;
+                if (!ok) LastError = "refresh rate change failed";
+                else if (LastError == "refresh rate change failed") LastError = null;
+                RaiseChanged();
+            });
+        }
+
         // PredatorSense reacts to the Predator button only while Acer's central service runs.
         public bool PredatorSenseOnButton { get; private set; }
         public bool PredatorSenseSwitching { get; private set; }
@@ -494,6 +567,50 @@ namespace TDPal
                     if (error != null) LastError = error;
                     RaiseChanged();
                 }, null);
+            });
+        }
+
+        // ---- "Start with Windows": the sign-in task (Startup in Program.cs) ----
+        // Asking and changing both start a process, so they run off the UI thread; the panel shows the new state at
+        // once and then what Windows reports.
+        readonly object startupGate = new object();
+        int startupGeneration;
+        public bool StartWithWindows { get; private set; }
+
+        public void RefreshStartup()
+        {
+            int gen = startupGeneration;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                bool on;
+                lock (startupGate) on = Startup.IsEnabled();
+                if (gen != startupGeneration || on == StartWithWindows) return;
+                StartWithWindows = on;
+                RaiseChanged();
+            });
+        }
+
+        public void SetStartWithWindows(bool on)
+        {
+            StartWithWindows = on;
+            int gen = ++startupGeneration;
+            RaiseChanged();
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string error = null;
+                bool now;
+                lock (startupGate)
+                {
+                    try { Startup.Set(on); } catch (Exception ex) { error = ex.Message; }
+                    now = Startup.IsEnabled();
+                }
+                bool ok = error == null && now == on;
+                AppLog.Write("start with Windows " + (on ? "on" : "off") + (ok ? "" : " - failed" + (error != null ? ": " + error : "")));
+                if (gen != startupGeneration) return;
+                StartWithWindows = now;
+                if (!ok) LastError = "start with Windows change failed";
+                else if (LastError == "start with Windows change failed") LastError = null;
+                RaiseChanged();
             });
         }
 
@@ -531,15 +648,47 @@ namespace TDPal
                 if (++offTick % 30 == 0 && !applyTimer.Enabled) VerifyAsync();
                 return;
             }
-            if (PanelOpen || guarding)
+            if (!(PanelOpen || guarding)) { AfterSensors(); return; }
+            // The reads are WMI calls that take tens of milliseconds, so they run off the UI thread (the panel
+            // would stutter every 2 s while scrolling); the values and the fan guard follow when they are in.
+            if (Interlocked.Exchange(ref readingSensors, 1) == 1) return; // the last read is still running
+            SynchronizationContext ui = SynchronizationContext.Current;
+            ThreadPool.QueueUserWorkItem(delegate
             {
-                lastWatts = sensors.PackageWatts();
-                int t = fans.ReadSensor(0x01);
-                lastTemp = t > 0 && t < 130 ? t : double.NaN;
-                lastRpm1 = fans.ReadSensor(0x04);
-                lastRpm2 = fans.ReadSensor(0x08);
-                UpdateBattery();
-            }
+                double watts = double.NaN;
+                int t = -1, rpm1 = -1, rpm2 = -1, dis = 0, chg = 0, rem = 0, full = 0;
+                bool known = false, ac = false;
+                try
+                {
+                    watts = sensors.PackageWatts();
+                    t = fans.ReadSensor(0x01);
+                    rpm1 = fans.ReadSensor(0x04);
+                    rpm2 = fans.ReadSensor(0x08);
+                    known = sensors.ReadBattery(out ac, out dis, out chg, out rem, out full);
+                }
+                catch { }
+                SendOrPostCallback done = delegate
+                {
+                    Interlocked.Exchange(ref readingSensors, 0);
+                    if (disposed) return;
+                    lastWatts = watts;
+                    lastTemp = t > 0 && t < 130 ? t : double.NaN;
+                    lastRpm1 = rpm1; lastRpm2 = rpm2;
+                    UpdateBattery(known, ac, dis, chg, rem, full);
+                    AfterSensors();
+                };
+                try { if (ui != null) ui.Post(done, null); else done(null); }
+                catch { Interlocked.Exchange(ref readingSensors, 0); } // the message loop is gone: the app is exiting
+            });
+        }
+
+        int readingSensors;
+        bool disposed;
+
+        // Fan guard, drift check and the panel's refresh, with the values CheckGuard just read (if it read any).
+        void AfterSensors()
+        {
+            bool guarding = Current.FanMode == Fans.Custom;
             bool wasActive = FanGuardActive;
             if (!guarding) FanGuardActive = false;
             else
@@ -562,6 +711,7 @@ namespace TDPal
         public void Dispose()
         {
             applyTimer.Stop(); guardTimer.Stop();
+            disposed = true;
             AppLog.Write("exit");
             lock (applyGate)
             {

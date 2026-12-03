@@ -177,7 +177,11 @@ namespace TDPal
 
         public double PackageWatts()
         {
-            try { return package == null ? double.NaN : package.NextValue() / 1000.0; }
+            try
+            {
+                if (package == null) return double.NaN;
+                lock (package) return package.NextValue() / 1000.0; // read on a worker thread, restarted from the UI thread
+            }
             catch { return double.NaN; }
         }
 

@@ -79,7 +79,7 @@ namespace TDPal
             StartPosition = FormStartPosition.Manual;
             ShowInTaskbar = false;
             TopMost = true;
-            DoubleBuffered = true;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.Opaque, true); // own back buffer, see OnPaint
             BackColor = Surface;
             Opacity = 0.97;
             Text = "TDPal";
@@ -103,7 +103,7 @@ namespace TDPal
         }
 
         // A tap never gives the panel focus: many games minimize (or pause) when they lose focus. Input comes from
-        // XInput polling and from touch/mouse, which do not need focus. Only with "Game input while open" on Focus
+        // XInput polling and from touch/mouse, which do not need focus. Only with "Presses while this panel is open" on Take focus
         // does the panel take the foreground itself while it is open (SyncCapture), and hand it back on close.
         protected override CreateParams CreateParams
         {
@@ -123,6 +123,8 @@ namespace TDPal
             if (traceInput) TraceInput(ref m);
             if (m.Msg == 0x00FF) capture.OnRawInput(m.LParam); // WM_INPUT
             if (m.Msg == WM_MOUSEACTIVATE) { m.Result = (IntPtr)MA_NOACTIVATE; return; }
+            if (m.Msg == 0x024B) { m.Result = (IntPtr)3; return; } // WM_POINTERACTIVATE: PA_NOACTIVATE
+            if ((m.Msg >= 0x0245 && m.Msg <= 0x0247 || m.Msg == 0x024C) && TouchPointer(ref m)) return;
             if (m.Msg == 0x0218 && (long)m.WParam == 0x8013 && m.LParam != IntPtr.Zero) // WM_POWERBROADCAST, PBT_POWERSETTINGCHANGE
             {
                 // POWERBROADCAST_SETTING: GUID, DWORD length, data
@@ -224,7 +226,8 @@ namespace TDPal
         {
             core.RefreshPredatorSenseState();
             core.RefreshVibration(); // pick up changes made in PredatorSense
-            core.RefreshChargeLimit();
+            core.RefreshChargeLimit(); core.RefreshStartup();
+            core.RefreshDisplayMode();
             tabFocus = false;
             Rebuild();
             PlaceOnScreen();
@@ -241,13 +244,14 @@ namespace TDPal
         {
             padTimer.Stop();
             dragRow = null;
+            touchId = -1; fingerDown = false; tapId = null;
             closeOnRelease = false;
             ReleaseCapture();
             Hide();
             core.SetPanelOpen(false);
         }
 
-        // "Game input while open" (AppCore.GameInput). Focus: the panel is the foreground window while it is open
+        // "Presses while this panel is open" (AppCore.GameInput). Focus: the panel is the foreground window while it is open
         // (exclusive-fullscreen games minimize). Block: PadCapture holds the controller instead and the game keeps
         // the foreground, so it stays on screen.
         void SyncCapture()
@@ -354,7 +358,7 @@ namespace TDPal
             // keep focus on the same row; if it vanished or got disabled, take the next usable row below, else above
             Row f = RememberedRow;
             if (f == null || !f.Focusable) FocusNear(beforeIndex);
-            if (Visible) SyncCapture(); // "Game input while open" changed, or the controller appeared
+            if (Visible) SyncCapture(); // "Presses while this panel is open" changed, or the controller appeared
             Invalidate();
         }
 
@@ -372,7 +376,7 @@ namespace TDPal
         {
             var text = new List<string>(); levels = new List<Level>();
             if (!core.EcOk) { text.Add("EC not found · power and fan controls are off"); levels.Add(Level.Error); }
-            if (core.LastError != null && text.Count < 2) { text.Add("error: " + core.LastError); levels.Add(Level.Error); }
+            if (core.LastError != null && text.Count < 2) { text.Add("Error · " + core.LastError); levels.Add(Level.Error); }
             if (core.FanGuardActive && text.Count < 2) { text.Add("Fan guard on · fans forced to Auto because it's hot"); levels.Add(Level.Warn); }
             return text;
         }
@@ -386,16 +390,16 @@ namespace TDPal
             bodyBottom = H - 28 - 4;
             float y = 0;
             using (var bmp = new Bitmap(1, 1))
-            using (Graphics g = Graphics.FromImage(bmp))
+            using (Graphics g = Prepare(Graphics.FromImage(bmp)))
             {
+                if (s > 0) g.ScaleTransform(s, s); // measure as the panel draws, so a note wraps at the same word
                 foreach (Row r in CurrentTab.Rows)
                 {
                     r.Y = y;
                     r.H = r.NaturalHeight;
                     if (r.Type == RowType.Note)
                     {
-                        SizeF sz = g.MeasureString(r.Label, f12, (int)(424 - 24 - 18), StringFormat.GenericTypographic);
-                        r.H = Math.Max(24, (float)Math.Ceiling(sz.Height) + 8);
+                        r.H = Math.Max(24, NoteText(g, r.Label, null, 0, 0, 424 - 24 - 18) + 8);
                     }
                     y += r.H;
                 }
@@ -593,20 +597,156 @@ namespace TDPal
             return w;
         }
 
+        // A note: words wrap at width w, and {A} in the text is drawn as that button's key cap, a smaller version of the
+        // ones in the footer, so a button never reads as a word. Draws only with a brush; returns the height.
+        float NoteText(Graphics g, string text, Brush brush, float x, float y, float w)
+        {
+            const float lineH = 16, capH = 14;
+            float space = TextW(g, " ", f12), cx = 0, cy = 0;
+            foreach (string word in text.Split(' '))
+            {
+                var parts = new List<KeyValuePair<bool, string>>(); // true = a key cap
+                for (int i = 0; i < word.Length; )
+                {
+                    int open = word.IndexOf('{', i), close = open < 0 ? -1 : word.IndexOf('}', open);
+                    if (close < 0) { parts.Add(new KeyValuePair<bool, string>(false, word.Substring(i))); break; }
+                    if (open > i) parts.Add(new KeyValuePair<bool, string>(false, word.Substring(i, open - i)));
+                    parts.Add(new KeyValuePair<bool, string>(true, word.Substring(open + 1, close - open - 1)));
+                    i = close + 1;
+                }
+                float ww = 0;
+                foreach (var p in parts) ww += p.Key ? Math.Max(16, TextW(g, p.Value, f10b) + 8) + 2 : TextW(g, p.Value, f12);
+                if (cx > 0 && cx + ww > w) { cx = 0; cy += lineH; }
+                foreach (var p in parts)
+                {
+                    float pw = p.Key ? Math.Max(16, TextW(g, p.Value, f10b) + 8) : TextW(g, p.Value, f12);
+                    if (brush != null && p.Key)
+                    {
+                        var cap = new RectangleF(x + cx + 1, y + cy + (lineH - capH) / 2 + 1, pw, capH);
+                        Stroke(g, LineStrong, new RectangleF(cap.X + .5f, cap.Y + .5f, cap.Width - 1, cap.Height - 1), 4, 1);
+                        Txt(g, p.Value, f10b, FillC, cap, StringAlignment.Center);
+                    }
+                    else if (brush != null) g.DrawString(p.Value, f12, brush, x + cx, y + cy, Typo);
+                    cx += pw + (p.Key ? 2 : 0);
+                }
+                cx += space;
+            }
+            return cy + lineH;
+        }
+
+        // The panel is drawn into its own back buffer: a DIB that GDI+ renders into directly, copied to the window
+        // with BitBlt. (WinForms' double buffering made a new window-sized bitmap for every repaint and drew through
+        // a device context, which cost three times the drawing itself.) The buffer is kept between repaints, so a
+        // scroll step redraws and copies only the list.
+        IntPtr bufDc, bufBitmap, bufOld;
+        Bitmap bufImage;
+        bool frameDirty = true, bodyDirty;
+
+        void EnsureBuffer()
+        {
+            Size size = ClientSize;
+            if (bufImage != null && bufImage.Size == size) return;
+            FreeBuffer();
+            var info = new Native.BITMAPINFOHEADER();
+            info.biSize = Marshal.SizeOf(typeof(Native.BITMAPINFOHEADER));
+            info.biWidth = size.Width; info.biHeight = -size.Height; // top-down
+            info.biPlanes = 1; info.biBitCount = 32;
+            IntPtr bits;
+            bufDc = Native.CreateCompatibleDC(IntPtr.Zero);
+            bufBitmap = Native.CreateDIBSection(bufDc, ref info, 0, out bits, IntPtr.Zero, 0);
+            if (bufBitmap == IntPtr.Zero) { Native.DeleteDC(bufDc); bufDc = IntPtr.Zero; return; }
+            bufOld = Native.SelectObject(bufDc, bufBitmap);
+            bufImage = new Bitmap(size.Width, size.Height, size.Width * 4, System.Drawing.Imaging.PixelFormat.Format32bppPArgb, bits);
+            frameDirty = true;
+        }
+
+        void FreeBuffer()
+        {
+            if (bufImage != null) { bufImage.Dispose(); bufImage = null; }
+            if (bufDc != IntPtr.Zero)
+            {
+                Native.SelectObject(bufDc, bufOld);
+                Native.DeleteObject(bufBitmap);
+                Native.DeleteDC(bufDc);
+                bufDc = bufBitmap = bufOld = IntPtr.Zero;
+            }
+        }
+
+        // The list's area in window pixels, snapped inwards to whole pixels so that redrawing it alone never
+        // touches the lines above and below it.
+        Rectangle BodyPixels()
+        {
+            int top = (int)Math.Ceiling((bodyTop - 4) * s), bottom = (int)Math.Floor((bodyBottom + 4) * s);
+            return new Rectangle(0, top, ClientSize.Width, Math.Max(0, bottom - top));
+        }
+
+        // Every Invalidate() in this class means something on the panel changed, and everything is drawn again.
+        // Only ScrollTo asks for less: the list alone.
+        bool scrolling;
+
+        protected override void OnInvalidated(InvalidateEventArgs e)
+        {
+            if (scrolling) bodyDirty = true; else frameDirty = true;
+            base.OnInvalidated(e);
+        }
+
+        void ScrollTo(float y)
+        {
+            float old = scrollY;
+            scrollY = y;
+            ClampScroll();
+            if (scrollY == old) return;
+            scrolling = true;
+            try { Invalidate(BodyPixels()); }
+            finally { scrolling = false; }
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
-            Graphics g = e.Graphics;
-            g.ScaleTransform(s, s);
+            EnsureBuffer();
+            if (bufImage == null) { PaintFrame(Prepare(e.Graphics)); return; } // no buffer: draw straight to the window
+            if (frameDirty || bodyDirty)
+            {
+                using (Graphics g = Prepare(Graphics.FromImage(bufImage)))
+                {
+                    if (frameDirty) PaintFrame(g); else PaintBody(g);
+                }
+                frameDirty = bodyDirty = false;
+            }
+            Rectangle c = e.ClipRectangle;
+            IntPtr dc = e.Graphics.GetHdc();
+            try { Native.BitBlt(dc, c.X, c.Y, c.Width, c.Height, bufDc, c.X, c.Y, Native.SRCCOPY); }
+            finally { e.Graphics.ReleaseHdc(dc); }
+        }
+
+        Graphics Prepare(Graphics g)
+        {
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            return g;
+        }
+
+        void PaintFrame(Graphics g)
+        {
+            GraphicsState st = g.Save();
+            g.ScaleTransform(s, s);
             g.Clear(Surface);
             Stroke(g, Line, new RectangleF(.5f, .5f, W - 1, H - 1), 16, 1);
-
             PaintHeader(g);
             PaintTabs(g);
+            PaintFooter(g, FocusedRow);
+            g.Restore(st);
+            PaintBody(g);
+        }
 
+        // The scrolling list and its scroll bar, clipped to BodyPixels.
+        void PaintBody(Graphics g)
+        {
             GraphicsState st = g.Save();
-            g.SetClip(new RectangleF(0, bodyTop - 4, W, bodyBottom - bodyTop + 8));
+            g.SetClip(BodyPixels());
+            g.ScaleTransform(s, s);
+            g.Clear(Surface);
+            Stroke(g, Line, new RectangleF(.5f, .5f, W - 1, H - 1), 16, 1); // the panel's outline runs down both sides
             Row focused = FocusedRow;
             foreach (Row r in CurrentTab.Rows)
             {
@@ -614,7 +754,6 @@ namespace TDPal
                 if (y + r.H < bodyTop - 4 || y > bodyBottom + 4) continue;
                 PaintRow(g, r, new RectangleF(8, y, 424, r.H), r == focused);
             }
-            g.Restore(st);
             float view = bodyBottom - bodyTop;
             if (contentH > view + 0.5f)
             {
@@ -622,7 +761,7 @@ namespace TDPal
                 float ty = bodyTop + (view - th) * (scrollY / (contentH - view));
                 Fill(g, LineStrong, new RectangleF(W - 5, ty, 3, th), 1.5f);
             }
-            PaintFooter(g, focused);
+            g.Restore(st);
         }
 
         void PaintHeader(Graphics g)
@@ -705,7 +844,7 @@ namespace TDPal
                 Fill(g, err ? ErrBg : WarnBg, r, 8);
                 Color c = err ? ErrOn : WarnOn;
                 if (err) ErrorIcon(g, r.X + 10, r.Y + 6, c); else WarnIcon(g, r.X + 10, r.Y + 6, c);
-                Txt(g, banners[i], banners[i].StartsWith("error:") ? f12 : f12sb, c, new RectangleF(r.X + 28, r.Y, r.Width - 36, r.Height), StringAlignment.Near);
+                Txt(g, banners[i], banners[i].StartsWith("Error ·") ? f12 : f12sb, c, new RectangleF(r.X + 28, r.Y, r.Width - 36, r.Height), StringAlignment.Near);
                 by += 24;
             }
         }
@@ -813,8 +952,7 @@ namespace TDPal
                     Level lv = r.ValueLevel != null ? r.ValueLevel() : Level.Normal;
                     Color c = lv == Level.Warn ? WarnC : lv == Level.Error ? Err : Text2;
                     InfoIcon(g, b.X + inner, b.Y + 6, c);
-                    using (var br = new SolidBrush(c))
-                        g.DrawString(r.Label, f12, br, new RectangleF(b.X + inner + 18, b.Y + 4, b.Width - 2 * inner - 18, b.Height - 6), StringFormat.GenericTypographic);
+                    using (var br = new SolidBrush(c)) NoteText(g, r.Label, br, b.X + inner + 18, b.Y + 4, b.Width - 2 * inner - 18);
                     break;
                 }
                 case RowType.Info:
@@ -833,7 +971,13 @@ namespace TDPal
                     string state = busy ? (r.BusyText != null ? r.BusyText() : "Working…") : (r.Sub != null ? r.Sub() : null) ?? (on ? "On" : "Off");
                     Color sc = busy ? Accent : (r.Sub != null && r.Sub() != null) ? Err : (on && focused ? Text1 : sub);
                     float stW = TextW(g, state, f12);
-                    Txt(g, r.Label, f14, label, new RectangleF(b.X + inner, b.Y, sw.X - 12 - stW - 8 - (b.X + inner), b.Height), StringAlignment.Near);
+                    float lw = sw.X - 12 - stW - 8 - (b.X + inner);
+                    if (r.Hint != null) // label over a grey description, as on the prominent sliders
+                    {
+                        Txt(g, r.Label, f14, label, new RectangleF(b.X + inner, b.Y + b.Height / 2 - 18, lw, 18), StringAlignment.Near);
+                        Txt(g, r.Hint, f12, sub, new RectangleF(b.X + inner, b.Y + b.Height / 2 + 1, lw, 16), StringAlignment.Near);
+                    }
+                    else Txt(g, r.Label, f14, label, new RectangleF(b.X + inner, b.Y, lw, b.Height), StringAlignment.Near);
                     Txt(g, state, f12, sc, new RectangleF(sw.X - 8 - stW - 2, b.Y, stW + 4, b.Height), StringAlignment.Far);
                     PaintSwitch(g, sw, on, busy, dis);
                     break;
@@ -854,8 +998,8 @@ namespace TDPal
                     if (r.Stacked)
                     {
                         float top = b.Y + (b.Height - (17 + 7 + 32)) / 2;
-                        Txt(g, r.Label, f14, label, new RectangleF(b.X + inner, top, 200, 17), StringAlignment.Near);
                         string hint = r.Sub != null ? r.Sub() : null;
+                        Txt(g, r.Label, f14, label, new RectangleF(b.X + inner, top, hint != null ? 200 : b.Width - 2 * inner, 17), StringAlignment.Near);
                         if (hint != null) Txt(g, hint, f12, sub, new RectangleF(b.Right - inner - 260, top, 260, 17), StringAlignment.Far);
                         bar = new RectangleF(b.X + inner, top + 17 + 7, b.Width - 2 * inner, 32);
                     }
@@ -1094,10 +1238,39 @@ namespace TDPal
             return new RectangleF(x, r.Y, 432 - 12 - x, r.H);
         }
 
-        protected override void OnMouseDown(MouseEventArgs e)
+        // Touch is read from pointer messages, which arrive the moment the finger lands and for every move. Left to
+        // Windows, a touch becomes mouse messages only once Windows has ruled out press-and-hold and its own pan
+        // gesture: a drag that starts slowly then moves nothing for a noticeable moment. A handled pointer message
+        // produces no mouse message, so nothing arrives twice. One finger at a time; a real mouse uses OnMouse*.
+        int touchId = -1;
+
+        bool TouchPointer(ref Message m)
         {
-            base.OnMouseDown(e);
-            PointF p = Logical(e.Location);
+            const int WM_POINTERUPDATE = 0x0245, WM_POINTERDOWN = 0x0246, WM_POINTERUP = 0x0247; // 0x024C = WM_POINTERCAPTURECHANGED
+            int id = (int)((long)m.WParam & 0xFFFF), type;
+            if (!Native.GetPointerType((uint)id, out type) || type != 2 /* PT_TOUCH */) return false;
+            long lp = (long)m.LParam;
+            PointF p = Logical(PointToClient(new Point((short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF))));
+            if (m.Msg == WM_POINTERDOWN) { if (touchId < 0) { touchId = id; PressAt(p, true); } }
+            else if (id != touchId) { }
+            else if (m.Msg == WM_POINTERUPDATE) DragTo(p);
+            else { touchId = -1; if (m.Msg != WM_POINTERUP) tapId = null; Release(); } // a touch taken away is not a tap
+            m.Result = IntPtr.Zero;
+            return true;
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); PressAt(Logical(e.Location), false); }
+        protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); if ((e.Button & MouseButtons.Left) != 0) DragTo(Logical(e.Location)); }
+        protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); Release(); }
+
+        // A mouse press acts at once. A finger acts when it lifts without having dragged (a tap), so that a scroll or
+        // a slider drag can start on any row without pressing it.
+        bool fingerDown; // a press on the list (mouse or finger) is under way
+        string tapId;
+
+        void PressAt(PointF p, bool touch)
+        {
+            fingerDown = false; tapId = null;
             foreach (var t in tabHits)
                 if (t.Key.Contains(p))
                 {
@@ -1106,8 +1279,16 @@ namespace TDPal
                     return;
                 }
             Row r = RowAt(p);
+            fingerDown = true;
             dragStart = p; dragStartScroll = scrollY; dragDecided = false; dragScroll = false; dragRow = null;
-            if (r == null || !r.Focusable) { dragRow = null; dragDecided = false; return; }
+            if (r == null || !r.Focusable) return;
+            if (!touch) { Activate(r, p); return; }
+            tapId = r.Id;
+            if (r.Type == RowType.Slider) dragRow = r;
+        }
+
+        void Activate(Row r, PointF p)
+        {
             tabFocus = false;
             focusByTab[CurrentTab.Name] = r.Id;
             if (r.Type == RowType.Slider)
@@ -1131,24 +1312,19 @@ namespace TDPal
             Invalidate();
         }
 
-        protected override void OnMouseMove(MouseEventArgs e)
+        void DragTo(PointF p)
         {
-            base.OnMouseMove(e);
-            if ((e.Button & MouseButtons.Left) == 0) return;
-            PointF p = Logical(e.Location);
+            if (!fingerDown) return;
             float dx = p.X - dragStart.X, dy = p.Y - dragStart.Y;
             if (!dragDecided && (Math.Abs(dx) > 8 || Math.Abs(dy) > 8))
             {
                 dragDecided = true;
+                tapId = null;
                 dragScroll = Math.Abs(dy) > Math.Abs(dx) || dragRow == null;
                 if (dragScroll) dragRow = null;
+                else { tabFocus = false; focusByTab[CurrentTab.Name] = dragRow.Id; }
             }
-            if (dragScroll)
-            {
-                scrollY = dragStartScroll - dy;
-                ClampScroll();
-                Invalidate();
-            }
+            if (dragScroll) ScrollTo(dragStartScroll - dy);
             else if (dragRow != null && dragDecided && !dragRow.Locked)
             {
                 SliderFromX(dragRow, p.X);
@@ -1156,9 +1332,14 @@ namespace TDPal
             }
         }
 
-        protected override void OnMouseUp(MouseEventArgs e)
+        void Release()
         {
-            base.OnMouseUp(e);
+            if (fingerDown && tapId != null && !dragDecided)
+            {
+                Row r = RowAt(dragStart);
+                if (r != null && r.Focusable && r.Id == tapId) Activate(r, dragStart);
+            }
+            fingerDown = false; tapId = null;
             if (dragRow != null) adjustUntil = Environment.TickCount + 400;
             dragRow = null;
             dragScroll = false;
@@ -1246,6 +1427,7 @@ namespace TDPal
                 wakeTimer.Dispose();
                 foreach (Font f in new[] { f15sb, f14, f14sb, f13, f13sb, f12, f12sb, f11, f11b, f10b, px11sb }) if (f != null) f.Dispose();
             }
+            FreeBuffer();
             base.Dispose(disposing);
         }
     }

@@ -10,6 +10,7 @@ Quick settings for the **Acer Predator Atlas 8**: power limits, fans and an FPS 
 - Fans on Auto, Max or a fixed speed, with a temperature guard
 - FPS cap (Intel driver limiter, DirectX 9 and 11 games) and an in-game FPS counter
 - Battery charge limit switch: stop charging at 80 %, or charge fully before a trip
+- Screen refresh rate switch: 60 Hz or the screen's highest rate
 - Controller rumble strength and vibration type
 - Controller and touch navigation; shows over borderless games
 - The Predator button also wakes the screen when it is off
@@ -22,7 +23,7 @@ TDPal runs only on the Acer Predator Atlas 8. Releases are not code-signed yet, 
 
 ## What it changes on your PC
 
-- Power mode, Manual's power limits and, if you switch it, the battery charge limit. These stay as you last set them.
+- Power mode, Manual's power limits and, if you switch them, the battery charge limit and the screen's refresh rate. These stay as you last set them.
 - Fan speeds, the Intel driver's FPS cap and, with CPU boost off, "maximum processor state" in your Windows power plan. These are restored when TDPal exits or is uninstalled.
 - Controller vibration settings, saved in the controller.
 - Optional: a sign-in task that starts TDPal, and turning off Acer's service so the Predator button no longer opens PredatorSense. Both are undone on uninstall.

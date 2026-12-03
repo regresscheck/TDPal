@@ -7,9 +7,10 @@ What TDPal changes on your PC
 - FPS cap: TDPal sets the Intel graphics driver's frame-rate limit. The cap you had before TDPal first ran is put back when it exits or is uninstalled.
 - CPU boost: only if you turn "CPU boost" off, TDPal sets "maximum processor state" to 99 % in your Windows power plan, which stops the CPU from using its turbo speeds. The values you had before are put back when you turn it on again, when TDPal exits or is uninstalled.
 - Battery charge limit: only if you use the "Limit charge to 80%" switch, TDPal changes the device's own battery setting (stop charging at 80 %, or charge fully), like PredatorSense does. It stays as you last set it when TDPal exits or is uninstalled.
+- Screen refresh rate: only if you use the "Refresh rate" switch, TDPal changes Windows' display setting for the main screen, as Settings > Display > Advanced display does. It stays as you last set it when TDPal exits or is uninstalled.
 - Controller vibration: changes you make to the rumble settings are saved in the controller itself, like PredatorSense does.
 - Acer's service: only if you untick "PredatorSense on Predator button", TDPal disables Acer's AASHHSvc service so PredatorSense no longer opens on the button. Ticking it again, or uninstalling TDPal, turns the service back on.
-- Start with Windows (optional, you can untick it on a later page): a scheduled task that starts TDPal with administrator rights when you sign in, so there is no prompt each time. Uninstalling removes it.
+- Start with Windows (optional, you can untick it on a later page or switch it later on the panel's System tab): a scheduled task that starts TDPal with administrator rights when you sign in, so there is no prompt each time. Uninstalling removes it.
 - Settings and a log are kept in %LOCALAPPDATA%\TDPal. Uninstalling asks whether to delete them.
 
 TDPal does not connect to the internet and does not send any data anywhere.

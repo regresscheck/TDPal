@@ -227,8 +227,7 @@ namespace TDPal
 
         void ToggleStartup()
         {
-            try { Startup.Set(!Startup.IsEnabled()); }
-            catch (Exception ex) { icon.ShowBalloonTip(4000, "TDPal", "Could not change startup: " + ex.Message, ToolTipIcon.Error); }
+            core.SetStartWithWindows(!Startup.IsEnabled());
         }
 
         static Icon MakeIcon()
