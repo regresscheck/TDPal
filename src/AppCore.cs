@@ -5,8 +5,8 @@ using System.Threading;
 
 namespace TDPal
 {
-    // Holds the profile, applies it to the hardware (EC, fans, Intel driver FPS cap, CPU boost), and runs the fan guard.
-    // (Per-game profiles were removed for now; only "default" is used.)
+    // Holds the profile in force (Default, or the own settings of a running game), applies it to the hardware
+    // (EC, fans, Intel driver FPS cap, CPU boost), and runs the fan guard.
     internal sealed class AppCore : IDisposable
     {
         public const string DefaultName = "default";
@@ -225,14 +225,111 @@ namespace TDPal
             if (h != null) h(this, EventArgs.Empty);
         }
 
-        // Called by the overlay: updates the active profile, saves it, and applies it after a short pause.
+        // Called by the overlay: updates the profile in force, saves it, and applies it after a short pause.
         public void Update(Profile p)
         {
             Current = Sanitize(p.Clone());
-            ProfileStore.Save(DefaultName, Current);
+            ProfileStore.Save(ActiveGame == null ? DefaultName : GameFile(ActiveGame), Current);
             RaiseChanged();
             applyTimer.Stop();
             applyTimer.Start();
+        }
+
+        // ---- own settings per game ----
+        // Default is in force unless a running app has own settings (the "Own settings for ..." switch on the Quick
+        // tab). An app is known by its process name. Its settings come into force when it is in front and stay
+        // until it exits or another app with own settings comes to the front: following every change of the
+        // foreground window would rewrite the EC and the power plan on each alt-tab.
+
+        public string FrontApp { get; private set; }     // the app in front, which the switch is about; null on the desktop
+        public bool FrontAppOwn { get; private set; }    // FrontApp has own settings switched on
+        public string ActiveGame { get; private set; }   // the app whose settings are in force; null = Default
+        public string ProfileName { get { return ActiveGame ?? "Default"; } }
+
+        static readonly uint ownPid = (uint)Process.GetCurrentProcess().Id;
+        static readonly HashSet<string> NotApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "explorer", "TDPal", "ApplicationFrameHost", "ShellExperienceHost", "StartMenuExperienceHost", "SearchHost",
+            "TextInputHost", "LockApp", "dwm", "csrss", "Idle", "System",
+        };
+        uint frontPid;
+
+        static string GameFile(string app) { return "game-" + app; }
+        static bool SameApp(string a, string b) { return string.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
+
+        static bool HasOwn(string app)
+        {
+            try { return ProfileStore.Exists(GameFile(app)) && ProfileStore.Load(GameFile(app)).Own; }
+            catch { return false; }
+        }
+
+        static bool IsRunning(string app)
+        {
+            try
+            {
+                Process[] all = Process.GetProcessesByName(app);
+                foreach (Process p in all) p.Dispose();
+                return all.Length > 0;
+            }
+            catch { return true; } // cannot tell: keep its settings
+        }
+
+        // Looks at the foreground window and switches profile if needed. Runs on the 2 s tick (screen on) and when
+        // the panel opens; the process is looked up only when the foreground window's process changed.
+        public void TrackGame()
+        {
+            IntPtr h = Native.GetForegroundWindow();
+            uint pid = 0;
+            if (h != IntPtr.Zero) Native.GetWindowThreadProcessId(h, out pid);
+            TrackGame(pid);
+        }
+
+        // pid: the process that owns the foreground window; 0 when there is none.
+        void TrackGame(uint pid)
+        {
+            bool changed = false;
+            if (pid != ownPid && pid != frontPid) // the panel itself can be in front ("Take focus"): the app behind it counts
+            {
+                frontPid = pid;
+                string name = null;
+                if (pid != 0)
+                    try { using (Process p = Process.GetProcessById((int)pid)) name = p.ProcessName; }
+                    catch { } // it just exited
+                if (name != null && NotApps.Contains(name)) name = null;
+                if (!SameApp(name, FrontApp)) { FrontApp = name; FrontAppOwn = name != null && HasOwn(name); changed = true; }
+            }
+            string want = ActiveGame;
+            if (FrontApp != null && FrontAppOwn) want = FrontApp;
+            else if (ActiveGame != null && !IsRunning(ActiveGame)) want = null;
+            if (!SameApp(want, ActiveGame)) Activate(want);
+            else if (changed) RaiseChanged();
+        }
+
+        void Activate(string app)
+        {
+            ActiveGame = app;
+            Current = Sanitize(ProfileStore.Load(app == null ? DefaultName : GameFile(app)));
+            AppLog.Write("profile: " + (app == null ? "Default" : app + " (own settings)"));
+            applyTimer.Stop();
+            RaiseChanged();
+            ApplyAsync();
+        }
+
+        // The switch on the Quick tab, for the app in front. On: its settings start as a copy of Default, or are the
+        // ones it had when the switch was last on. Off: it uses Default again and its settings are kept.
+        public void SetOwnSettings(bool on)
+        {
+            string app = FrontApp;
+            if (app == null || on == FrontAppOwn) return;
+            string file = GameFile(app);
+            Profile p = ProfileStore.Load(ProfileStore.Exists(file) ? file : DefaultName);
+            p.Own = on;
+            if (on || ProfileStore.Exists(file)) ProfileStore.Save(file, p);
+            FrontAppOwn = on;
+            AppLog.Write("own settings for " + app + " " + (on ? "on" : "off"));
+            if (on) Activate(app);
+            else if (SameApp(ActiveGame, app)) Activate(null);
+            else RaiseChanged();
         }
 
         void ApplyAsync()
@@ -660,6 +757,7 @@ namespace TDPal
                 if (++offTick % 30 == 0 && !applyTimer.Enabled) VerifyAsync();
                 return;
             }
+            TrackGame();
             if (!(PanelOpen || guarding)) { AfterSensors(); return; }
             // The reads are WMI calls that take tens of milliseconds, so they run off the UI thread (the panel
             // would stutter every 2 s while scrolling); the values and the fan guard follow when they are in.

@@ -42,6 +42,9 @@ namespace TDPal
         string tabName = "Quick";
         readonly Dictionary<string, string> focusByTab = new Dictionary<string, string>();
         bool tabFocus;                // focus is on the tab strip instead of a row
+        bool chipFocus;               // focus is on the profile chip (only while it is a choice)
+        bool chipSelector;            // the chip was drawn as the Default / own settings choice
+        RectangleF chipLeft, chipRight;
         readonly PadCapture capture;
         IntPtr gameWindow;            // foreground window the panel took over from, to hand focus back
         float bodyTop, bodyBottom, tabsTop, scrollY, contentH;
@@ -229,7 +232,8 @@ namespace TDPal
             core.RefreshVibration(); // pick up changes made in PredatorSense
             core.RefreshChargeLimit(); core.RefreshStartup();
             core.RefreshDisplayMode();
-            tabFocus = false;
+            core.TrackGame(); // the profile chip is about the app in front right now
+            tabFocus = false; chipFocus = false;
             Rebuild();
             PlaceOnScreen();
             Show();
@@ -328,7 +332,7 @@ namespace TDPal
         }
 
         // The row the controller acts on; none while focus is on the tab strip.
-        Row FocusedRow { get { return tabFocus ? null : RememberedRow; } }
+        Row FocusedRow { get { return tabFocus || chipFocus ? null : RememberedRow; } }
 
         // The current tab's focus row, kept while focus is on the tab strip.
         Row RememberedRow
@@ -345,6 +349,7 @@ namespace TDPal
 
         void Rebuild()
         {
+            if (chipFocus && core.FrontApp == null) { chipFocus = false; tabFocus = true; } // no app in front any more
             Row before = tabs.Count > 0 ? RememberedRow : null; // no tabs yet on the first build
             int beforeIndex = before == null ? -1 : CurrentTab.Rows.IndexOf(before);
             tabs = model.Build();
@@ -437,8 +442,16 @@ namespace TDPal
             List<Row> rows = CurrentTab.Rows;
             var usable = new List<Row>();
             foreach (Row r in rows) if (r.Focusable) usable.Add(r);
-            // The loop is: tab strip, rows top to bottom, tab strip again (the profile chip joins once profiles exist).
-            if (tabFocus)
+            // The loop is: tab strip, rows top to bottom, tab strip again. While the profile chip is a choice (an app
+            // is in front) it sits above the tab strip: up from the tabs reaches it, up again goes on to the last row.
+            if (chipFocus)
+            {
+                chipFocus = false;
+                if (dir > 0 || usable.Count == 0) tabFocus = true;
+                else focusByTab[CurrentTab.Name] = usable[usable.Count - 1].Id;
+            }
+            else if (tabFocus && dir < 0 && chipSelector) { tabFocus = false; chipFocus = true; scrollY = 0; }
+            else if (tabFocus)
             {
                 if (usable.Count == 0) return;
                 tabFocus = false;
@@ -470,7 +483,9 @@ namespace TDPal
         // Left / right: switches tabs on the tab strip, changes the value on a row.
         void Horizontal(int dir)
         {
-            if (tabFocus) SwitchTab(dir); else Adjust(FocusedRow, dir);
+            if (chipFocus) core.SetOwnSettings(dir > 0);
+            else if (tabFocus) SwitchTab(dir);
+            else Adjust(FocusedRow, dir);
         }
 
         static int SliderPositions(Row r) { return r.OffEnd ? r.Max + r.Step : r.Max; }
@@ -506,6 +521,12 @@ namespace TDPal
                     break;
             }
             Invalidate();
+        }
+
+        // A: on the profile chip it flips the choice, on a row it is that row's action.
+        void PressAFocused()
+        {
+            if (chipFocus) core.SetOwnSettings(!core.FrontAppOwn); else PressA(FocusedRow);
         }
 
         void PressA(Row r)
@@ -580,6 +601,15 @@ namespace TDPal
                     x += TextW(g, cs, f) + tracking;
                 }
             return x - start - tracking;
+        }
+
+        // The text, shortened with an ellipsis until it is at most w wide.
+        static string Fit(Graphics g, string t, Font f, float w)
+        {
+            if (TextW(g, t, f) <= w) return t;
+            int n = t.Length;
+            while (n > 1 && TextW(g, t.Substring(0, n) + "…", f) > w) n--;
+            return t.Substring(0, n) + "…";
         }
 
         static float TrackedW(Graphics g, string t, Font f, float tracking)
@@ -767,17 +797,8 @@ namespace TDPal
 
         void PaintHeader(Graphics g)
         {
-            // profile chip
-            float chipW = 8 + 18 + 8 + Math.Max(TextW(g, "Profile", f11), TextW(g, model.ProfileName, f14sb)) + 10;
-            var chip = new RectangleF(8, 8, Math.Min(220, chipW), 36);
-            Fill(g, Hex(0x1A1F24), chip, 10);
-            Stroke(g, ControlStrong, new RectangleF(chip.X + .5f, chip.Y + .5f, chip.Width - 1, chip.Height - 1), 10, 1);
-            GameIcon(g, chip.X + 10, chip.Y + 9, Text2);
-            Txt(g, "Profile", f11, Text2, new RectangleF(chip.X + 36, chip.Y + 4, chip.Width - 40, 13), StringAlignment.Near);
-            Txt(g, model.ProfileName, f14sb, Text1, new RectangleF(chip.X + 36, chip.Y + 17, chip.Width - 40, 17), StringAlignment.Near);
-
-            // battery
-            float right = W - 8 - 6;
+            // battery (drawn first: the profile chip gets the room this leaves)
+            float right = W - 8 - 6, batLeft;
             if (core.BatteryKnown)
             {
                 int pct = core.BatteryPercent;
@@ -790,8 +811,49 @@ namespace TDPal
                 float tx = right - 26 - 8;
                 Txt(g, big, f15sb, Text1, new RectangleF(tx - 200, 8 + 1, 200, 18), StringAlignment.Far);
                 Txt(g, small, f11, Text2, new RectangleF(tx - 220, 8 + 19, 220, 13), StringAlignment.Far);
+                batLeft = tx - Math.Max(TextW(g, big, f15sb), TextW(g, small, f11));
             }
-            else Txt(g, "Battery: no data", f11, Text2, new RectangleF(right - 200, 8, 200, 36), StringAlignment.Far);
+            else
+            {
+                Txt(g, "Battery: no data", f11, Text2, new RectangleF(right - 200, 8, 200, 36), StringAlignment.Far);
+                batLeft = right - TextW(g, "Battery: no data", f11);
+            }
+            float chipMax = Math.Max(150, batLeft - 8 - 8); // the widest the chip may be
+
+            // Profile chip. With an app in front it is the choice of whose settings that app uses: Default (or the
+            // game still running behind it) on the left, its own on the right. Long names are cut to what the battery line leaves.
+            chipSelector = core.FrontApp != null;
+            if (!chipSelector)
+            {
+                string name = Fit(g, core.ProfileName, f14sb, chipMax - 36 - 10);
+                float chipW = 8 + 18 + 8 + Math.Max(TextW(g, "Profile", f11), TextW(g, name, f14sb)) + 10;
+                var chip = new RectangleF(8, 8, chipW, 36);
+                Fill(g, Hex(0x1A1F24), chip, 10);
+                Stroke(g, ControlStrong, new RectangleF(chip.X + .5f, chip.Y + .5f, chip.Width - 1, chip.Height - 1), 10, 1);
+                GameIcon(g, chip.X + 10, chip.Y + 9, model.GameActive ? Accent : Text2);
+                Txt(g, "Profile", f11, Text2, new RectangleF(chip.X + 36, chip.Y + 4, chip.Width - 40, 13), StringAlignment.Near);
+                Txt(g, name, f14sb, model.GameActive ? Accent : Text1, new RectangleF(chip.X + 36, chip.Y + 17, chip.Width - 40, 17), StringAlignment.Near);
+            }
+            else
+            {
+                bool own = core.FrontAppOwn;
+                bool otherGame = !own && core.ActiveGame != null; // another game with own settings is still running
+                string leftName = Fit(g, otherGame ? core.ActiveGame : "Default", f13sb, 70);
+                float lw = TextW(g, leftName, f13sb) + 16;
+                string rightName = Fit(g, core.FrontApp, f13sb, chipMax - 36 - 4 - 2 - lw - 16);
+                float rw = TextW(g, rightName, f13sb) + 16;
+                var chip = new RectangleF(8, 8, 36 + lw + 2 + rw + 4, 36);
+                Fill(g, chipFocus ? FocusFill : Control, chip, 10);
+                if (chipFocus) Stroke(g, Accent, new RectangleF(chip.X + 1, chip.Y + 1, chip.Width - 2, chip.Height - 2), 9, 2);
+                else Stroke(g, ControlStrong, new RectangleF(chip.X + .5f, chip.Y + .5f, chip.Width - 1, chip.Height - 1), 10, 1);
+                GameIcon(g, chip.X + 10, chip.Y + 9, model.GameActive ? Accent : Text2);
+                chipLeft = new RectangleF(chip.X + 36, chip.Y + 4, lw, 28);
+                chipRight = new RectangleF(chipLeft.Right + 2, chip.Y + 4, rw, 28);
+                // white: Default; blue: a game's own settings, like the labels and tab dots
+                Fill(g, own || otherGame ? Accent : Selected, own ? chipRight : chipLeft, 6);
+                Txt(g, leftName, f13sb, own ? Text2 : OnAccent, chipLeft, StringAlignment.Center);
+                Txt(g, rightName, f13sb, own ? OnAccent : Text2, chipRight, StringAlignment.Center);
+            }
 
             // status block
             var block = new RectangleF(8, 48, 424, 48);
@@ -878,7 +940,7 @@ namespace TDPal
                 float dot = t.PerGame ? 10 : 0;
                 float sx = r.X + (r.Width - nameW - dot) / 2;
                 if (t.PerGame)
-                    using (var b = new SolidBrush(LineStrong)) g.FillEllipse(b, sx, y + h / 2 - 2.5f, 5, 5); // grey: Default profile
+                    using (var b = new SolidBrush(model.GameActive ? Accent : LineStrong)) g.FillEllipse(b, sx, y + h / 2 - 2.5f, 5, 5); // grey: Default, blue: a game's own settings
                 Txt(g, t.Name, f13sb, on ? Text1 : Text2, new RectangleF(sx + dot, y, nameW + 2, h), StringAlignment.Near);
                 if (on && !tabFocus) Fill(g, Accent, new RectangleF(r.X + 6, y + h - 2, r.Width - 12, 3), 1.5f);
             }
@@ -892,8 +954,9 @@ namespace TDPal
             using (var pen = new Pen(Line, 1)) g.DrawLine(pen, 0, y + .5f, W, y + .5f);
             float mid = y + 14;
             var hints = new List<KeyValuePair<string, string>>();
-            if (focused != null || tabFocus) hints.Add(new KeyValuePair<string, string>("↕", "Move"));
+            if (focused != null || tabFocus || chipFocus) hints.Add(new KeyValuePair<string, string>("↕", "Move"));
             if (tabFocus) hints.Add(new KeyValuePair<string, string>("↔", "Tab"));
+            if (chipFocus) { hints.Add(new KeyValuePair<string, string>("↔", "Change")); hints.Add(new KeyValuePair<string, string>("A", "Switch")); }
             if (focused != null && focused.HasValue && focused.IsEnabled && !focused.Locked) hints.Add(new KeyValuePair<string, string>("↔", "Change"));
             string a = ANameFor(focused);
             if (a != null) hints.Add(new KeyValuePair<string, string>("A", a));
@@ -935,7 +998,7 @@ namespace TDPal
                     if (scope != null)
                     {
                         Level lv = r.ScopeLevel != null ? r.ScopeLevel() : Level.Normal;
-                        Color c = lv == Level.Warn ? WarnC : lv == Level.Error ? Err : Text2;
+                        Color c = lv == Level.Warn ? WarnC : lv == Level.Error ? Err : lv == Level.Accent ? Accent : Text2;
                         float tw = TextW(g, scope, f11);
                         float tx = b.Right - inner - tw;
                         Txt(g, scope, Px11Semibold, c, new RectangleF(tx - 2, mid - 8, tw + 4, 16), StringAlignment.Far);
@@ -1195,7 +1258,7 @@ namespace TDPal
                 case Keys.PageUp: SwitchTab(-1); return true;
                 case Keys.PageDown: SwitchTab(1); return true;
                 case Keys.Enter:
-                case Keys.Space: PressA(FocusedRow); return true;
+                case Keys.Space: PressAFocused(); return true;
                 case Keys.Escape: HidePanel(); return true;
             }
             return base.ProcessCmdKey(ref msg, keyData);
@@ -1274,6 +1337,7 @@ namespace TDPal
         void PressAt(PointF p, bool touch)
         {
             fingerDown = false; tapId = null;
+            if (chipSelector && (chipLeft.Contains(p) || chipRight.Contains(p))) { core.SetOwnSettings(chipRight.Contains(p)); return; }
             foreach (var t in tabHits)
                 if (t.Key.Contains(p))
                 {
@@ -1292,7 +1356,7 @@ namespace TDPal
 
         void Activate(Row r, PointF p)
         {
-            tabFocus = false;
+            tabFocus = false; chipFocus = false;
             focusByTab[CurrentTab.Name] = r.Id;
             if (r.Type == RowType.Slider)
             {
@@ -1325,7 +1389,7 @@ namespace TDPal
                 tapId = null;
                 dragScroll = Math.Abs(dy) > Math.Abs(dx) || dragRow == null;
                 if (dragScroll) dragRow = null;
-                else { tabFocus = false; focusByTab[CurrentTab.Name] = dragRow.Id; }
+                else { tabFocus = false; chipFocus = false; focusByTab[CurrentTab.Name] = dragRow.Id; }
             }
             if (dragScroll) ScrollTo(dragStartScroll - dy);
             else if (dragRow != null && dragDecided && !dragRow.Locked)
@@ -1390,7 +1454,7 @@ namespace TDPal
                 if (f != null && f.Type == RowType.Slider) adjustUntil = Environment.TickCount + 400;
             }
 
-            if ((pressed & Native.XI_A) != 0) PressA(FocusedRow);
+            if ((pressed & Native.XI_A) != 0) PressAFocused();
             // B closes when it is let go: the game gets the foreground back with no button held
             if ((pressed & Native.XI_B) != 0) closeOnRelease = true;
             if (closeOnRelease && (b & Native.XI_B) == 0) { HidePanel(); return; }

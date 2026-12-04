@@ -31,6 +31,7 @@ It opens over the desktop and over games, and you can use it with the controller
 
 What else is in there:
 
+- Own settings per game: switch it on once and they apply whenever that game runs
 - Acer's Quiet, Balanced, Turbo and Manual modes
 - Fan speed: Auto, Max or whatever you set
 - FPS cap and an FPS counter

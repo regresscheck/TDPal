@@ -14,6 +14,7 @@ namespace TDPal
         public int Fan2 = 30;
         public int FpsCap = 0;    // Intel driver frame limit (global); 0 = off
         public bool CpuBoost = true; // false: no turbo frequencies (power plan, see CpuBoost)
+        public bool Own = true;      // a game's file only: false = switched off, the game uses Default (its values are kept)
 
         public Profile Clone() { return (Profile)MemberwiseClone(); }
     }
@@ -47,6 +48,7 @@ namespace TDPal
             if (v.TryGetValue("fan2", out x)) p.Fan2 = x;
             if (v.TryGetValue("fps", out x)) p.FpsCap = x;
             if (v.TryGetValue("boost", out x)) p.CpuBoost = x != 0;
+            if (v.TryGetValue("own", out x)) p.Own = x != 0;
             return p;
         }
 
@@ -57,7 +59,7 @@ namespace TDPal
             {
                 "mode=" + p.Mode, "pl1=" + p.Pl1, "pl2=" + p.Pl2,
                 "fanmode=" + p.FanMode, "fan1=" + p.Fan1, "fan2=" + p.Fan2, "fps=" + p.FpsCap,
-                "boost=" + (p.CpuBoost ? 1 : 0)
+                "boost=" + (p.CpuBoost ? 1 : 0), "own=" + (p.Own ? 1 : 0)
             });
         }
 

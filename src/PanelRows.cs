@@ -106,7 +106,11 @@ namespace TDPal
 
         public PanelModel(AppCore core) { this.core = core; }
 
-        public string ProfileName { get { return "Default"; } }  // per-game profiles come later
+        // "Default", or the app whose own settings are in force, cut to fit a section header ("Saved to ...").
+        public string ProfileName { get { return Short(core.ProfileName); } }
+        public bool GameActive { get { return core.ActiveGame != null; } }
+
+        static string Short(string name) { return name.Length <= 28 ? name : name.Substring(0, 27) + "…"; }
 
         Profile P { get { return core.Current; } }
 
@@ -122,8 +126,8 @@ namespace TDPal
             var tabs = new List<Tab>();
             bool custom = AppCore.HasCustomLimits(P.Mode);
 
-            var quick = new Tab("Quick", false);
-            quick.Rows.Add(Section("Performance", ScopeProfile)); // "This game" once there are per-game profiles
+            var quick = new Tab("Quick", true);
+            quick.Rows.Add(Section("Performance", ScopeProfile, ProfileLevel));
             quick.Rows.Add(ModeRow("q.mode"));
             if (custom) { quick.Rows.Add(Pl1Row("q.pl1")); quick.Rows.Add(Pl2Row("q.pl2")); }
             quick.Rows.Add(Divider()); // power above, frame rate below
@@ -133,7 +137,7 @@ namespace TDPal
             tabs.Add(quick);
 
             var power = new Tab("Power", true);
-            power.Rows.Add(Section("Performance", ScopeProfile));
+            power.Rows.Add(Section("Performance", ScopeProfile, ProfileLevel));
             power.Rows.Add(ModeRow("p.mode"));
             if (custom)
             {
@@ -163,9 +167,10 @@ namespace TDPal
 
             var display = new Tab("Display", true);
             display.Rows.Add(Section("Frame rate", delegate { return core.FrameLimitOk ? "Saved to " + ProfileName : "FPS cap unavailable"; },
-                delegate { return core.FrameLimitOk ? Level.Normal : Level.Warn; }));
+                delegate { return core.FrameLimitOk ? ProfileLevel() : Level.Warn; }));
             display.Rows.Add(FpsRow("d.fps"));
             display.Rows.Add(Note("Works in DirectX 9 and 11 games only", Level.Normal));
+            display.Rows.Add(Section("Screen", AllGames)); // the counter is the same for every game, so it sits here
             display.Rows.Add(new Row
             {
                 Type = RowType.Toggle, Id = "d.counter", Label = "Show FPS counter in game",
@@ -175,7 +180,6 @@ namespace TDPal
             if (core.RefreshChoices.Length > 1)
             {
                 int[] hz = core.RefreshChoices;
-                display.Rows.Add(Section("Screen", AllGames));
                 display.Rows.Add(new Row
                 {
                     Type = RowType.Segment, Id = "d.hz", Label = "Refresh rate",
@@ -266,6 +270,7 @@ namespace TDPal
 
         // ---- scope tags ----
         string ScopeProfile() { return "Saved to " + ProfileName; }
+        Level ProfileLevel() { return GameActive ? Level.Accent : Level.Normal; } // blue while a game's own settings are in force
         static string AllGames() { return "All games"; }
 
         // ---- row builders ----
