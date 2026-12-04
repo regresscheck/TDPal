@@ -52,9 +52,10 @@ namespace TDPal
             using (var mutex = new Mutex(true, @"Global\TDPal", out created))
             {
                 if (!created) return 0; // already running
+                bool firstStart = !Directory.Exists(ProfileStore.Root); // nothing saved or logged yet
                 using (var exitSignal = new EventWaitHandle(false, EventResetMode.ManualReset, ExitEventName))
                 using (var core = new AppCore())
-                using (var tray = new TrayApp(core))
+                using (var tray = new TrayApp(core, firstStart))
                 {
                     RegisteredWaitHandle wait = ThreadPool.RegisterWaitForSingleObject(exitSignal,
                         delegate { AppLog.Write("exit requested by --exit"); tray.ExitFromOutside(); }, null, -1, true);
@@ -167,7 +168,7 @@ namespace TDPal
         readonly ButtonWatcher button = new ButtonWatcher();
         readonly ToolStripMenuItem takeoverItem, startupItem;
 
-        public TrayApp(AppCore core)
+        public TrayApp(AppCore core, bool firstStart)
         {
             this.core = core;
             overlay = new OverlayForm(core);
@@ -205,7 +206,9 @@ namespace TDPal
             if (!core.EcOk) warn = "Acer EC device not found: TDP and mode control are unavailable.";
             else if (!core.FansOk) warn = "Fan control unavailable (run as administrator).";
             else if (!button.Started) warn = "Predator button not found; use the tray icon to open the panel.";
-            icon.ShowBalloonTip(4000, "TDPal", warn ?? "Running. Press the Predator button or click the tray icon.", warn == null ? ToolTipIcon.Info : ToolTipIcon.Warning);
+            // A notification at start only when something is wrong, or to say how to open the panel the very first time.
+            if (warn != null) icon.ShowBalloonTip(4000, "TDPal", warn, ToolTipIcon.Warning);
+            else if (firstStart) icon.ShowBalloonTip(4000, "TDPal", "Running. Press the Predator button or click the tray icon.", ToolTipIcon.Info);
         }
 
         // Called from a thread-pool thread when "--exit" signals; leaves the message loop so everything is disposed normally.
