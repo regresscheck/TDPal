@@ -37,6 +37,7 @@ OutputBaseFilename=TDPal-{#AppVersion}-setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=..\src\TDPal.ico
 ; Shown before installing: what TDPal changes on the PC.
 InfoBeforeFile=before-install.txt
 UninstallDisplayName={#AppName}

@@ -27,7 +27,7 @@ using System.Reflection;
 
 $sources = @(Get-ChildItem (Join-Path $root 'src') -Filter *.cs | ForEach-Object FullName) + $info
 & $csc /nologo /target:winexe /optimize+ /platform:x64 /codepage:65001 `
-    "/out:$out\TDPal.exe" "/win32manifest:$root\src\app.manifest" `
+    "/out:$out\TDPal.exe" "/win32manifest:$root\src\app.manifest" "/win32icon:$root\src\TDPal.ico" `
     /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `
     /r:System.Management.dll /r:System.ServiceProcess.dll `
     $sources
