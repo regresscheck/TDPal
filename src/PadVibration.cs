@@ -6,7 +6,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace TDPal
 {
-    // Vibration settings of the built-in controller (USB 0502:F901), stored in the controller's own profile and flash.
+    // Vibration and stick-light settings of the built-in controller (USB 0502:F901), stored in the controller's own profile and flash.
     // Vendor HID collection: usage page 0xFFA0, 64-byte reports. Out: 0F 00 00 3C <cmd> ...; in: 10 00 00 3C <type> ...
     //   0x04 <profile> <offH> <offL> <len>         read profile bytes -> type 0x05 (data from byte 9)
     //   0x21 <profile> <offH> <offL> <len> <data>  write profile bytes to RAM -> ack type 0x06
@@ -133,6 +133,140 @@ namespace TDPal
                 if (changed && ok) ok = Send(new byte[] { 0x22 }, 0x06, 2000, null) != null;
                 return ok;
             }
+        }
+
+        // ---- Stick lights ----
+        // Light block at 0x248: active effect slot, audio rhythm, reserved; then 4 slots of 220 bytes from 0x24B:
+        // keyframe count, effect number (9), speed, brightness 0-100, then up to 8 keyframes of 9 LEDs x RGB.
+        // 0x09 asks the controller to apply the lights (it applies a write by itself as well; no reply).
+        public const int OffLight = 0x248, OffLightSlot = 0x24B, LightSlotSize = 220, LightLeds = 9;
+
+        // Brightness of the active effect, and its colour if it is one colour for all LEDs (0xRRGGBB), else -1
+        // (an animated or mixed effect set in PredatorSense).
+        public bool ReadLight(out int brightness, out int rgb)
+        {
+            brightness = rgb = -1;
+            lock (gate)
+            {
+                byte[] b = ReadBytes(OffLight, 3 + 4 + 3 * LightLeds);
+                if (b == null) return false;
+                int active = b[0];
+                if (active == 0)
+                {
+                    brightness = b[6];
+                    bool one = b[3] == 1;
+                    for (int i = 1; i < LightLeds && one; i++)
+                        one = b[7 + 3 * i] == b[7] && b[8 + 3 * i] == b[8] && b[9 + 3 * i] == b[9];
+                    if (one) rgb = (b[7] << 16) | (b[8] << 8) | b[9];
+                    return true;
+                }
+                if (active > 3) return false;
+                byte[] h = ReadBytes(OffLightSlot + active * LightSlotSize, 4);
+                if (h == null) return false;
+                brightness = h[3];
+                return true;
+            }
+        }
+
+        // rgb >= 0: one colour on every LED (slot 0, made the active one); rgb < 0: only the brightness of the
+        // active effect. save: also store it in flash (else it lasts until the controller restarts).
+        public bool WriteLight(int brightness, int rgb, bool save)
+        {
+            brightness = Math.Max(0, Math.Min(100, brightness));
+            lock (gate)
+            {
+                byte[] b = ReadBytes(OffLight, 3 + 4);
+                if (b == null) return false;
+                bool ok;
+                if (rgb < 0)
+                {
+                    int active = Math.Min((int)b[0], 3);
+                    ok = WriteBytes(OffLightSlot + active * LightSlotSize + 3, new[] { (byte)brightness });
+                }
+                else
+                {
+                    ok = b[0] == 0 || WriteBytes(OffLight, new byte[] { 0 });
+                    var slot = new byte[4 + 3 * LightLeds];
+                    slot[0] = 1;                              // one keyframe: a steady colour
+                    slot[1] = b[4] != 0 ? b[4] : (byte)9;     // effect number as stored
+                    slot[2] = b[5];                           // speed as stored
+                    slot[3] = (byte)brightness;
+                    for (int i = 0; i < LightLeds; i++)
+                    {
+                        slot[4 + 3 * i] = (byte)(rgb >> 16); slot[5 + 3 * i] = (byte)(rgb >> 8); slot[6 + 3 * i] = (byte)rgb;
+                    }
+                    ok &= WriteBytes(OffLightSlot, slot);
+                }
+                Send(new byte[] { 0x09 }, 0x06, 60, null);
+                if (ok && save) ok = Send(new byte[] { 0x22 }, 0x06, 2000, null) != null;
+                return ok;
+            }
+        }
+
+        // ---- Back buttons ----
+        // M1 (key 17) and M2 (key 18) records at 0x0BA and 0x163 start like every key record: type, flags, turbo
+        // speed, then the key it acts as. Type 1 = acts as that key (held for as long as the back button is held),
+        // type 2 = plays the macro stored after the record (PredatorSense's setting; the macro itself is left alone).
+        // Key numbers: 1-4 D-pad, 5/6 LB/RB, 7/8 L3/R3, 9-12 A B X Y, 14 View, 15 Menu, 19/20 LT/RT, 255 nothing.
+        public const int BackMacro = 0, BackNone = 255;
+        static readonly int[] BackOffsets = { 0x0BA, 0x163 };
+        static readonly int[] BackOwnKeys = { 17, 18 };
+
+        // Each value: the key the button acts as, BackMacro, or -1 (something else, e.g. a type this doesn't know).
+        public bool ReadBack(out int m1, out int m2)
+        {
+            m1 = m2 = -1;
+            lock (gate)
+            {
+                byte[] a = ReadBytes(BackOffsets[0], 4), b = a == null ? null : ReadBytes(BackOffsets[1], 4);
+                if (b == null) return false;
+                m1 = BackValue(a); m2 = BackValue(b);
+                return true;
+            }
+        }
+
+        static int BackValue(byte[] rec) { return rec[0] == 2 ? BackMacro : rec[0] == 1 ? rec[3] : -1; }
+
+        // Writes the records that differ (flags and turbo speed kept) and saves them to flash.
+        public bool WriteBack(int m1, int m2)
+        {
+            int[] want = { m1, m2 };
+            lock (gate)
+            {
+                bool ok = true, changed = false;
+                for (int i = 0; i < 2; i++)
+                {
+                    if (want[i] < 0) continue;
+                    byte[] rec = ReadBytes(BackOffsets[i], 4);
+                    if (rec == null) { ok = false; continue; }
+                    if (BackValue(rec) == want[i]) continue;
+                    bool macro = want[i] == BackMacro;
+                    ok &= WriteBytes(BackOffsets[i], new[] { (byte)(macro ? 2 : 1), rec[1], rec[2], (byte)(macro ? BackOwnKeys[i] : want[i]) });
+                    changed = true;
+                }
+                if (changed && ok) ok = Send(new byte[] { 0x22 }, 0x06, 2000, null) != null;
+                return ok;
+            }
+        }
+
+        // Caller holds gate. Profile bytes (len <= 55); null if the controller doesn't answer.
+        byte[] ReadBytes(int offset, int len)
+        {
+            byte[] r = Send(new byte[] { 0x04, 0, (byte)(offset >> 8), (byte)offset, (byte)len }, 0x05, 1500,
+                delegate(byte[] x) { return x[6] == (byte)(offset >> 8) && x[7] == (byte)offset && x[8] == len; });
+            if (r == null) return null;
+            var d = new byte[len];
+            Array.Copy(r, 9, d, 0, len);
+            return d;
+        }
+
+        // Caller holds gate. Writes profile bytes to RAM (len <= 55).
+        bool WriteBytes(int offset, byte[] data)
+        {
+            var args = new byte[5 + data.Length];
+            args[0] = 0x21; args[1] = WriteProfile; args[2] = (byte)(offset >> 8); args[3] = (byte)offset; args[4] = (byte)data.Length;
+            Array.Copy(data, 0, args, 5, data.Length);
+            return Send(args, 0x06, 800, null) != null;
         }
 
         // Gamepad mode (PadCapture): 0x26 reads it -> type 0x27 (byte 5 mode, byte 6 M-keys function);

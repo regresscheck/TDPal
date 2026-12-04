@@ -87,6 +87,9 @@ namespace TDPal
             RefreshVibration();
             RefreshChargeLimit();
             RefreshStartup();
+            Sound = new Sound();
+            Sound.Changed += OnSoundChanged;
+            Brightness = TDPal.Brightness.Read();
         }
 
         public static string ModeName(int m)
@@ -448,6 +451,8 @@ namespace TDPal
                 int l, r, m;
                 bool ok;
                 lock (vibGate) ok = pad.Read(out l, out r, out m);
+                RefreshLight();
+                RefreshBack();
                 if (gen != vibGeneration) return; // a newer change from the panel wins
                 if (ok && (!PadOk || l != VibLeft || r != VibRight || m != MotorType))
                     AppLog.Write(PadOk ? "rumble changed outside TDPal: " + VibLeft + "/" + VibRight + " %, type " + MotorType + " -> " + l + "/" + r + " %, type " + m
@@ -491,6 +496,144 @@ namespace TDPal
         }
 
         public void TestVibration() { ThreadPool.QueueUserWorkItem(delegate { PadVibration.TestBuzz(); }); }
+
+        // ---- Stick lights (also in the controller's flash, the same for all games) ----
+        // A change goes to the controller's RAM at once (the lights follow a slider drag), and is saved to flash
+        // once the changes stop for a moment.
+        public bool LightOk { get; private set; }
+        public int LightBrightness { get; private set; }   // 0-100, 0 = off
+        public int LightColor { get; private set; }        // 0xRRGGBB, or -1: an effect set in PredatorSense
+        public int LightOnBrightness = 10;                 // what turning the lights back on restores
+        int lightGeneration, lightWantB, lightWantRgb;
+        long lightDone = -1;
+        bool lightWriting, lightSave;
+        readonly object lightGate = new object();
+        System.Windows.Forms.Timer lightSaveTimer;
+
+        // Worker thread, with the rumble read.
+        void RefreshLight()
+        {
+            int gen = lightGeneration, b, rgb;
+            bool ok;
+            lock (vibGate) ok = pad.ReadLight(out b, out rgb);
+            if (gen != lightGeneration || (lightSaveTimer != null && lightSaveTimer.Enabled)) return; // a newer change from the panel wins
+            if (ok && (!LightOk || b != LightBrightness || rgb != LightColor))
+                AppLog.Write((LightOk ? "stick lights changed outside TDPal: " : "stick lights ") + LightText(b, rgb));
+            LightOk = ok;
+            if (ok) { LightBrightness = b; LightColor = rgb; if (b > 0) LightOnBrightness = b; }
+        }
+
+        static string LightText(int b, int rgb) { return b + " %, " + (rgb < 0 ? "effect" : "#" + rgb.ToString("X6")); }
+
+        public void SetLight(int brightness, int rgb)
+        {
+            if (!LightOk) return;
+            LightBrightness = Clamp(brightness, 0, 100);
+            if (rgb >= 0) LightColor = rgb & 0xFFFFFF; // else: brightness only (keeps an effect)
+            if (LightBrightness > 0) LightOnBrightness = LightBrightness;
+            lightGeneration++;
+            RaiseChanged();
+            if (lightSaveTimer == null)
+            {
+                lightSaveTimer = new System.Windows.Forms.Timer();
+                lightSaveTimer.Interval = 1500;
+                lightSaveTimer.Tick += delegate { lightSaveTimer.Stop(); WriteLight(true); };
+            }
+            lightSaveTimer.Stop();
+            lightSaveTimer.Start();
+            WriteLight(false);
+        }
+
+        // Latest value wins: one write at a time, and whatever was asked for meanwhile is written next.
+        void WriteLight(bool save)
+        {
+            lock (lightGate)
+            {
+                lightWantB = LightBrightness; lightWantRgb = LightColor;
+                if (save) { lightSave = true; lightDone = -1; }
+                if (lightWriting) return;
+                lightWriting = true;
+            }
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                while (true)
+                {
+                    int b, rgb; bool sv;
+                    lock (lightGate)
+                    {
+                        b = lightWantB; rgb = lightWantRgb; sv = lightSave;
+                        long key = ((long)b << 32) | (uint)(rgb + 1);
+                        if (key == lightDone && !sv) { lightWriting = false; return; }
+                        lightDone = key; lightSave = false;
+                    }
+                    bool ok;
+                    lock (vibGate) ok = pad.WriteLight(b, rgb, sv);
+                    if (sv || !ok) AppLog.Write("stick lights set " + LightText(b, rgb) + (ok ? "" : " - write failed"));
+                    if (ok) { if (LastError == "light write failed") LastError = null; }
+                    else { LastError = "light write failed"; RaiseChanged(); }
+                }
+            });
+        }
+
+        // ---- Back buttons (in the controller's flash too, the same for all games) ----
+        // Each acts as a gamepad button (held while held), plays PredatorSense's macro (PadVibration.BackMacro), or
+        // does nothing (BackNone). -1: something this doesn't know, set in PredatorSense.
+        public bool BackOk { get; private set; }
+        public int BackM1 { get; private set; }
+        public int BackM2 { get; private set; }
+        int backGeneration;
+        readonly object backGate = new object();
+        bool backWriting, backPending;
+
+        // Worker thread, with the rumble read.
+        void RefreshBack()
+        {
+            int gen = backGeneration, m1, m2;
+            bool ok;
+            lock (vibGate) ok = pad.ReadBack(out m1, out m2);
+            if (gen != backGeneration || backWriting) return; // a newer change from the panel wins
+            if (ok && (!BackOk || m1 != BackM1 || m2 != BackM2))
+                AppLog.Write((BackOk ? "back buttons changed outside TDPal: " : "back buttons ") + BackText(m1, m2));
+            BackOk = ok;
+            if (ok) { BackM1 = m1; BackM2 = m2; }
+        }
+
+        static string BackText(int m1, int m2) { return "M1 " + BackName(m1) + ", M2 " + BackName(m2); }
+        static string BackName(int v) { return v == PadVibration.BackMacro ? "macro" : v == PadVibration.BackNone ? "nothing" : v < 0 ? "other" : "key " + v; }
+
+        // which: 1 = M1, 2 = M2. Written and saved at once (a choice, not a drag); the latest choice wins.
+        public void SetBack(int which, int value)
+        {
+            if (!BackOk) return;
+            if (which == 1) BackM1 = value; else BackM2 = value;
+            backGeneration++;
+            RaiseChanged();
+            lock (backGate)
+            {
+                backPending = true;
+                if (backWriting) return;
+                backWriting = true;
+            }
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                while (true)
+                {
+                    int m1, m2;
+                    lock (backGate)
+                    {
+                        if (!backPending) { backWriting = false; return; }
+                        backPending = false;
+                        m1 = BackM1; m2 = BackM2;
+                    }
+                    bool ok;
+                    lock (vibGate) ok = pad.WriteBack(m1, m2);
+                    AppLog.Write("back buttons set " + BackText(m1, m2) + (ok ? "" : " - write failed"));
+                    if (ok) { if (LastError == "back button write failed") LastError = null; }
+                    else LastError = "back button write failed";
+                    RaiseChanged();
+                }
+            });
+        }
 
         // ---- Controller presses kept away from the game while the panel is open ----
         // Shared: the game gets every press too. Focus: the panel takes the foreground, and games that ignore the
@@ -647,6 +790,83 @@ namespace TDPal
                 RaiseChanged();
             });
         }
+
+        // ---- Brightness, sound and the touch keyboard (Windows' own settings, the same for all games) ----
+        public Sound Sound { get; private set; }
+        int brightness = -1;
+        public int Brightness { get { return brightness; } private set { brightness = value; } } // 0-100; -1 = not available
+        public bool BrightnessOk { get { return Brightness >= 0; } }
+        int brightnessWanted = -1, brightnessSetAt;
+        bool brightnessWriting;
+        readonly object brightnessGate = new object();
+
+        // Reads the brightness again (changed with Windows' slider meanwhile). Not right after a change from the
+        // panel, which Windows may not report yet.
+        public void RefreshBrightness()
+        {
+            if (Environment.TickCount - brightnessSetAt < 2000) return;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                int b = TDPal.Brightness.Read();
+                if (Environment.TickCount - brightnessSetAt < 2000 || b == Brightness) return;
+                Brightness = b;
+                RaiseChanged();
+            });
+        }
+
+        // The panel shows the new value at once. While a slider is dragged only the latest value is written: one
+        // worker writes until it has caught up.
+        public void SetBrightness(int pct)
+        {
+            if (!BrightnessOk) return;
+            Brightness = pct;
+            brightnessSetAt = Environment.TickCount;
+            lock (brightnessGate)
+            {
+                brightnessWanted = pct;
+                if (brightnessWriting) return;
+                brightnessWriting = true;
+            }
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                int done = -1;
+                while (true)
+                {
+                    int want;
+                    lock (brightnessGate)
+                    {
+                        want = brightnessWanted;
+                        if (want == done) { brightnessWriting = false; return; }
+                    }
+                    if (!TDPal.Brightness.Set(want)) { AppLog.Write("brightness " + want + " % - not taken"); lock (brightnessGate) brightnessWriting = false; return; }
+                    done = want;
+                    brightnessSetAt = Environment.TickCount;
+                }
+            });
+        }
+
+        // Volume changes from the volume keys or other apps refresh an open panel; a closed one reads them on opening.
+        void OnSoundChanged(object sender, EventArgs e) { if (PanelOpen) RaiseChanged(); }
+
+        public void SetVolume(int pct) { Sound.SetVolume(pct); }
+        public void SetMuted(bool on) { Sound.SetMuted(on); }
+        public void SetMicMuted(bool on) { Sound.SetMicMuted(on); AppLog.Write("microphone " + (on ? "muted" : "on")); }
+
+        // Moves to the next sound output in Windows' list.
+        public void NextOutput()
+        {
+            var list = Sound.Outputs;
+            if (list.Count < 2) return;
+            int i = list.FindIndex(o => o.Id == Sound.OutputId);
+            Sound.Output next = list[(i + 1) % list.Count];
+            bool ok = Sound.SetOutput(next.Id);
+            AppLog.Write("sound output " + next.Name + (ok ? "" : " - not taken"));
+            if (!ok) LastError = "sound output change failed";
+            else if (LastError == "sound output change failed") LastError = null;
+            RaiseChanged();
+        }
+
+        public void ToggleKeyboard() { ThreadPool.QueueUserWorkItem(delegate { AppLog.Write(TouchKeyboard.Toggle()); }); }
 
         // PredatorSense reacts to the Predator button only while Acer's central service runs.
         public bool PredatorSenseOnButton { get; private set; }
@@ -830,7 +1050,9 @@ namespace TDPal
                 try { CpuBoost.Restore(); } catch { }
             }
             if (vibTimer != null && vibTimer.Enabled) { vibTimer.Stop(); lock (vibGate) pad.Write(VibLeft, VibRight, MotorType); } // pending change
+            if (lightSaveTimer != null && lightSaveTimer.Enabled) { lightSaveTimer.Stop(); lock (vibGate) pad.WriteLight(LightBrightness, LightColor, true); }
             pad.Dispose();
+            if (Sound != null) Sound.Dispose();
             frameLimit.Dispose();
             ec.Dispose();
         }

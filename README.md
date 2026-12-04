@@ -32,6 +32,9 @@ It opens over the desktop and over games, and you can use it with the controller
 What else is in there:
 
 - Own settings per game: switch it on once and they apply whenever that game runs
+- Brightness, volume, mic mute, sound output and the touch keyboard on the first tab
+- Stick lights: any colour, and much dimmer than PredatorSense allows
+- Back buttons as real buttons: pick one, and holding M1 or M2 holds it
 - Acer's Quiet, Balanced, Turbo and Manual modes
 - Fan speed: Auto, Max or whatever you set
 - FPS cap and an FPS counter
@@ -73,7 +76,7 @@ It only works in DirectX 9 and 11 games.
 
 ### What does it change on my PC?
 
-The installer shows the full list before it does anything. Fans, the FPS cap and CPU boost go back to normal when you exit or uninstall TDPal. Power mode, charge limit, refresh rate and rumble stay how you left them. It never connects to the internet.
+The installer shows the full list before it does anything. Fans, the FPS cap and CPU boost go back to normal when you exit or uninstall TDPal. Power mode, charge limit, refresh rate, rumble, stick lights and back buttons stay how you left them. It never connects to the internet.
 
 ### I want a feature / I found a bug
 

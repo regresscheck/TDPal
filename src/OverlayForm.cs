@@ -35,7 +35,8 @@ namespace TDPal
         readonly float s; // DPI scale
         float H = 576;
 
-        readonly Font f15sb, f14, f14sb, f13, f13sb, f12, f12sb, f11, f11b, f10b;
+        readonly Font f15sb, f14, f14sb, f13, f13sb, f12, f12sb, f11, f11b, f10b, fIcon, fIconSmall;
+        readonly Dictionary<string, int> pillCursor = new Dictionary<string, int>(); // chosen button of a Buttons row, by row id
         static readonly StringFormat Typo = MakeTypo();
 
         List<Tab> tabs = new List<Tab>();
@@ -77,6 +78,9 @@ namespace TDPal
             f11 = Px("Segoe UI", 11, FontStyle.Regular);
             f11b = Px("Segoe UI", 11, FontStyle.Bold);
             f10b = Px("Segoe UI", 10, FontStyle.Bold);
+            string iconFamily = IconFamily();
+            fIcon = Px(iconFamily, 18, FontStyle.Regular);
+            fIconSmall = Px(iconFamily, 16, FontStyle.Regular);
 
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
@@ -97,6 +101,13 @@ namespace TDPal
         }
 
         static Font Px(string family, float size, FontStyle style) { return new Font(family, size, style, GraphicsUnit.Pixel); }
+
+        // Windows 11 has Segoe Fluent Icons; Windows 10 has the older Segoe MDL2 Assets with the same code points.
+        static string IconFamily()
+        {
+            foreach (FontFamily ff in FontFamily.Families) if (ff.Name == "Segoe Fluent Icons") return ff.Name;
+            return "Segoe MDL2 Assets";
+        }
 
         static StringFormat MakeTypo()
         {
@@ -232,6 +243,7 @@ namespace TDPal
             core.RefreshVibration(); // pick up changes made in PredatorSense
             core.RefreshChargeLimit(); core.RefreshStartup();
             core.RefreshDisplayMode();
+            core.RefreshBrightness();
             core.TrackGame(); // the profile chip is about the app in front right now
             tabFocus = false; chipFocus = false;
             Rebuild();
@@ -248,7 +260,7 @@ namespace TDPal
         public void HidePanel()
         {
             padTimer.Stop();
-            dragRow = null;
+            dragRow = null; pickId = null;
             touchId = -1; fingerDown = false; tapId = null;
             closeOnRelease = false;
             ReleaseCapture();
@@ -352,6 +364,7 @@ namespace TDPal
             if (chipFocus && core.FrontApp == null) { chipFocus = false; tabFocus = true; } // no app in front any more
             Row before = tabs.Count > 0 ? RememberedRow : null; // no tabs yet on the first build
             int beforeIndex = before == null ? -1 : CurrentTab.Rows.IndexOf(before);
+            core.Sound.RefreshIfDirty(); // a headset was plugged in or the default output changed
             tabs = model.Build();
             if (CurrentTab.Name != tabName) tabName = CurrentTab.Name; // e.g. the Rumble tab went away
             if (dragRow != null)
@@ -470,6 +483,7 @@ namespace TDPal
 
         void SwitchTab(int dir)
         {
+            pickId = null;
             int i = tabs.IndexOf(CurrentTab);
             i = (i + dir + tabs.Count) % tabs.Count;
             tabName = tabs[i].Name;
@@ -503,7 +517,13 @@ namespace TDPal
             {
                 case RowType.Slider:
                 {
-                    int v = SliderValue(r) + dir * r.Step;
+                    int v;
+                    if (r.PadStep > 0) // to the next multiple of PadStep: 59 -> 60 -> 65
+                    {
+                        int cur = SliderValue(r), ps = r.PadStep;
+                        v = dir > 0 ? (cur / ps + 1) * ps : ((cur + ps - 1) / ps - 1) * ps;
+                    }
+                    else v = SliderValue(r) + dir * r.Step;
                     int lo = r.Floor != null ? Math.Max(r.Min, r.Floor()) : r.Min;
                     v = Math.Max(lo, Math.Min(SliderPositions(r), v));
                     r.Set(v);
@@ -519,7 +539,33 @@ namespace TDPal
                 case RowType.Toggle:
                     if (r.Busy == null || !r.Busy()) r.SetOn(dir > 0);
                     break;
+                case RowType.Buttons:
+                {
+                    int i = PillIndex(r);
+                    for (int j = i + dir; j >= 0 && j < r.Pills.Length; j += dir) // stops at both ends, skips disabled ones
+                        if (r.Pills[j].IsEnabled) { pillCursor[r.Id] = j; break; }
+                    break;
+                }
             }
+            Invalidate();
+        }
+
+        // The chosen button of a Buttons row: the last one picked, else the first one that works.
+        int PillIndex(Row r)
+        {
+            int i;
+            if (pillCursor.TryGetValue(r.Id, out i) && i >= 0 && i < r.Pills.Length && r.Pills[i].IsEnabled) return i;
+            for (i = 0; i < r.Pills.Length; i++) if (r.Pills[i].IsEnabled) return i;
+            return 0;
+        }
+
+        void PressPill(Row r, int i)
+        {
+            Pill p = r.Pills[i];
+            if (!p.IsEnabled) return;
+            pillCursor[r.Id] = i;
+            if (p.ClosesPanel) HidePanel(); // first, so the game is in front again for what the press opens
+            p.Press();
             Invalidate();
         }
 
@@ -536,6 +582,8 @@ namespace TDPal
             {
                 if (r.Busy == null || !r.Busy()) r.SetOn(!r.On());
             }
+            else if (r.Type == RowType.Buttons) { PressPill(r, PillIndex(r)); return; }
+            else if (r.Type == RowType.Choice) OpenPicker(r);
             else if (r.A != null) r.A();
             Invalidate();
         }
@@ -544,8 +592,141 @@ namespace TDPal
         {
             if (r == null || !r.IsEnabled) return null;
             if (r.Type == RowType.Toggle) return r.Busy != null && r.Busy() ? null : "Toggle";
+            if (r.Type == RowType.Buttons) { Pill p = r.Pills[PillIndex(r)]; return p.IsEnabled && p.AName != null ? p.AName() : null; }
             if (r.Type == RowType.Action) return r.Button;
+            if (r.Type == RowType.Choice) return "Change";
             return r.AName != null ? r.AName() : null;
+        }
+
+        // ================= choice grid (a Choice row's options, over the tabs and the list) =================
+
+        string pickId;   // the open grid's row, null while closed
+        int pickCursor;  // the option the controller is on
+
+        // Resolved again each time: every change rebuilds the rows.
+        Row PickRow { get { return pickId == null ? null : CurrentTab.Rows.Find(x => x.Id == pickId && x.Type == RowType.Choice); } }
+
+        void OpenPicker(Row r)
+        {
+            pickId = r.Id;
+            int sel = r.Selected();
+            pickCursor = sel >= 0 ? sel : 0;
+            dragRow = null;
+            Invalidate();
+        }
+
+        void ClosePicker() { pickId = null; Invalidate(); }
+
+        void PickChoose(int i)
+        {
+            Row r = PickRow;
+            pickId = null;
+            if (r != null && i >= 0 && i < r.Options.Length) r.Select(i);
+            Invalidate();
+        }
+
+        RectangleF PickSheet { get { return new RectangleF(8, tabsTop, 424, bodyBottom - tabsTop); } }
+        RectangleF PickClose { get { RectangleF sh = PickSheet; return new RectangleF(sh.Right - 12 - 36, sh.Y + 2, 36, 36); } }
+
+        // Where each option sits, and each group's heading (NaN: no heading). Up to 4 a line; fewer share the width.
+        RectangleF[] PickCells(Row r, out float[] headY)
+        {
+            RectangleF sh = PickSheet;
+            var cells = new RectangleF[r.Options.Length];
+            headY = new float[r.Groups.Length];
+            float inner = 12, gap = 6, cellH = 36, x0 = sh.X + inner, full = sh.Width - 2 * inner;
+            float y = sh.Y + 44;
+            int k = 0;
+            for (int gi = 0; gi < r.Groups.Length && k < cells.Length; gi++)
+            {
+                bool named = !string.IsNullOrEmpty(r.GroupNames[gi]);
+                headY[gi] = named ? y : float.NaN;
+                y += named ? 22 : 8;
+                for (int start = 0; start < r.Groups[gi] && k < cells.Length; start += 4)
+                {
+                    int n = Math.Min(4, r.Groups[gi] - start);
+                    float w = (full - gap * (n - 1)) / n;
+                    for (int j = 0; j < n && k < cells.Length; j++) cells[k++] = new RectangleF(x0 + j * (w + gap), y, w, cellH);
+                    y += cellH + gap;
+                }
+            }
+            return cells;
+        }
+
+        // To the nearest option in that direction: up/down to the closest line, then the closest option on it;
+        // left/right along the same line only. Stops at the edges.
+        void PickMove(int dx, int dy)
+        {
+            Row r = PickRow;
+            if (r == null) return;
+            float[] hy;
+            RectangleF[] c = PickCells(r, out hy);
+            RectangleF a = c[Math.Max(0, Math.Min(c.Length - 1, pickCursor))];
+            int best = -1;
+            float bestScore = float.MaxValue;
+            for (int i = 0; i < c.Length; i++)
+            {
+                float ddx = (c[i].X + c[i].Width / 2) - (a.X + a.Width / 2), ddy = c[i].Y - a.Y, score;
+                if (dy != 0) { if (Math.Abs(ddy) < 1 || Math.Sign(ddy) != dy) continue; score = Math.Abs(ddy) * 1000 + Math.Abs(ddx); }
+                else { if (Math.Abs(ddy) >= 1 || Math.Abs(ddx) < 1 || Math.Sign(ddx) != dx) continue; score = Math.Abs(ddx); }
+                if (score < bestScore) { bestScore = score; best = i; }
+            }
+            if (best >= 0) { pickCursor = best; Invalidate(); }
+        }
+
+        void PickTapAt(PointF p)
+        {
+            Row r = PickRow;
+            if (r == null) return;
+            if (PickClose.Contains(p)) { ClosePicker(); return; }
+            float[] hy;
+            RectangleF[] c = PickCells(r, out hy);
+            for (int i = 0; i < c.Length; i++) if (c[i].Contains(p)) { pickCursor = i; PickChoose(i); return; }
+        }
+
+        void PickPad(ushort b, ushort pressed)
+        {
+            int vdir = (b & Native.XI_UP) != 0 ? -1 : (b & Native.XI_DOWN) != 0 ? 1 : 0;
+            if (vdir == 0) vertHold = 0;
+            else if (vertHold++ == 0 || (vertHold > 12 && (vertHold - 12) % 4 == 0)) PickMove(0, vdir);
+            int hdir = (b & Native.XI_LEFT) != 0 ? -1 : (b & Native.XI_RIGHT) != 0 ? 1 : 0;
+            if (hdir == 0) horzHold = 0;
+            else if (horzHold++ == 0 || (horzHold > 12 && (horzHold - 12) % 4 == 0)) PickMove(hdir, 0);
+            if ((pressed & Native.XI_A) != 0) PickChoose(pickCursor);
+            else if ((pressed & Native.XI_B) != 0) ClosePicker(); // only the grid: B's release doesn't close the panel
+        }
+
+        // Covers the tab strip and the list (the panel's outline and the footer stay).
+        void PaintPicker(Graphics g, Row r)
+        {
+            RectangleF sh = PickSheet;
+            using (var br = new SolidBrush(Surface)) g.FillRectangle(br, 1, sh.Y, W - 2, sh.Height);
+            Txt(g, r.PickTitle ?? r.Label, f14sb, Text1, new RectangleF(sh.X + 12, sh.Y + 2, sh.Width - 24 - 40, 36), StringAlignment.Near);
+            RectangleF x = PickClose;
+            Fill(g, Control, x, 8);
+            Txt(g, "", fIconSmall, Text2, x, StringAlignment.Center);
+            using (var pen = new Pen(Line, 1)) g.DrawLine(pen, sh.X + 12, sh.Y + 40.5f, sh.Right - 12, sh.Y + 40.5f);
+            float[] hy;
+            RectangleF[] c = PickCells(r, out hy);
+            for (int gi = 0; gi < hy.Length; gi++)
+                if (!float.IsNaN(hy[gi])) Tracked(g, r.GroupNames[gi].ToUpperInvariant(), f11b, Text2, sh.X + 12, hy[gi] + 12, .7f);
+            int sel = r.Selected();
+            for (int i = 0; i < c.Length; i++)
+            {
+                bool cur = i == pickCursor, chosen = i == sel;
+                if (cur) Fill(g, Accent, c[i], 8);
+                else if (chosen)
+                {
+                    Fill(g, FocusFill, c[i], 8);
+                    Stroke(g, Accent, new RectangleF(c[i].X + .75f, c[i].Y + .75f, c[i].Width - 1.5f, c[i].Height - 1.5f), 8, 1.5f);
+                }
+                else
+                {
+                    Fill(g, Control, c[i], 8);
+                    Stroke(g, ControlStrong, new RectangleF(c[i].X + .5f, c[i].Y + .5f, c[i].Width - 1, c[i].Height - 1), 8, 1);
+                }
+                Txt(g, r.Options[i], cur || chosen ? f13sb : f13, cur ? OnAccent : chosen ? Accent : Text1, c[i], StringAlignment.Center);
+            }
         }
 
         // ================= painting =================
@@ -567,6 +748,19 @@ namespace TDPal
         {
             using (var b = new SolidBrush(c))
             using (GraphicsPath p = Round(r, radius)) g.FillPath(b, p);
+        }
+
+        // Colours (0xRRGGBB) spread evenly from left to right, e.g. a hue track.
+        static void FillGradient(Graphics g, int[] stops, RectangleF r, float radius)
+        {
+            using (var b = new LinearGradientBrush(new RectangleF(r.X - 1, r.Y, r.Width + 2, r.Height), Color.Black, Color.White, LinearGradientMode.Horizontal))
+            using (GraphicsPath p = Round(r, radius))
+            {
+                var blend = new ColorBlend(stops.Length);
+                for (int i = 0; i < stops.Length; i++) { blend.Colors[i] = Hex(stops[i]); blend.Positions[i] = i / (float)(stops.Length - 1); }
+                b.InterpolationColors = blend;
+                g.FillPath(b, p);
+            }
         }
 
         static void Stroke(Graphics g, Color c, RectangleF r, float radius, float width)
@@ -768,6 +962,14 @@ namespace TDPal
             PaintFooter(g, FocusedRow);
             g.Restore(st);
             PaintBody(g);
+            Row pick = PickRow;
+            if (pick != null)
+            {
+                st = g.Save();
+                g.ScaleTransform(s, s);
+                PaintPicker(g, pick);
+                g.Restore(st);
+            }
         }
 
         // The scrolling list and its scroll bar, clipped to BodyPixels.
@@ -958,9 +1160,17 @@ namespace TDPal
             if (tabFocus) hints.Add(new KeyValuePair<string, string>("↔", "Tab"));
             if (chipFocus) { hints.Add(new KeyValuePair<string, string>("↔", "Change")); hints.Add(new KeyValuePair<string, string>("A", "Switch")); }
             if (focused != null && focused.HasValue && focused.IsEnabled && !focused.Locked) hints.Add(new KeyValuePair<string, string>("↔", "Change"));
+            if (focused != null && focused.Type == RowType.Buttons && Array.FindAll(focused.Pills, p => p.IsEnabled).Length > 1) hints.Add(new KeyValuePair<string, string>("↔", "Choose"));
             string a = ANameFor(focused);
             if (a != null) hints.Add(new KeyValuePair<string, string>("A", a));
             hints.Add(new KeyValuePair<string, string>("B", "Close"));
+            if (PickRow != null)
+            {
+                hints.Clear();
+                hints.Add(new KeyValuePair<string, string>("↕↔", "Move"));
+                hints.Add(new KeyValuePair<string, string>("A", "Choose"));
+                hints.Add(new KeyValuePair<string, string>("B", "Back"));
+            }
             float x = W - 12;
             for (int i = hints.Count - 1; i >= 0; i--)
             {
@@ -980,7 +1190,7 @@ namespace TDPal
         {
             bool dis = !r.IsEnabled;
             bool warn = r.IsWarn;
-            if (focused && r.Focusable)
+            if (focused && r.Focusable && r.Type != RowType.Buttons) // a Buttons row shows focus on its chosen pill
             {
                 Fill(g, FocusFill, b, 10);
                 Stroke(g, Accent, new RectangleF(b.X + 1, b.Y + 1, b.Width - 2, b.Height - 2), 9, 2);
@@ -1058,6 +1268,18 @@ namespace TDPal
                     Txt(g, r.Button, f13sb, focused ? OnAccent : dis ? TextDis : Text1, btn, StringAlignment.Center);
                     break;
                 }
+                case RowType.Choice: // the value in a box with a down chevron; A opens the grid
+                {
+                    string val = r.Value();
+                    float bw = Math.Min(240, TextW(g, val, f13sb) + 14 + 30);
+                    var btn = new RectangleF(b.Right - inner - bw, b.Y + (b.Height - 32) / 2, bw, 32);
+                    Txt(g, r.Label, f14, label, new RectangleF(b.X + inner, b.Y, btn.X - 12 - b.X - inner, b.Height), StringAlignment.Near);
+                    Fill(g, Control, btn, 8);
+                    Stroke(g, ControlStrong, new RectangleF(btn.X + .5f, btn.Y + .5f, btn.Width - 1, btn.Height - 1), 8, 1);
+                    Txt(g, Fit(g, val, f13sb, btn.Width - 14 - 30), f13sb, dis ? TextDis : Text1, new RectangleF(btn.X + 14, btn.Y, btn.Width - 14 - 28, btn.Height), StringAlignment.Near);
+                    Txt(g, "", fIconSmall, dis ? TextDis : Text2, new RectangleF(btn.Right - 28, btn.Y, 20, btn.Height), StringAlignment.Center);
+                    break;
+                }
                 case RowType.Segment:
                 {
                     RectangleF bar;
@@ -1081,6 +1303,45 @@ namespace TDPal
                 case RowType.Slider:
                     PaintSlider(g, r, b, focused, dis, warn);
                     break;
+                case RowType.Buttons:
+                    PaintPills(g, r, b, focused);
+                    break;
+            }
+        }
+
+        // Buttons row: equal pills across the row (no row highlight of its own: the chosen pill carries the focus).
+        RectangleF PillRect(Row r, RectangleF b, int i)
+        {
+            float inner = 12, gap = 8, n = r.Pills.Length;
+            float w = (b.Width - 2 * inner - gap * (n - 1)) / n;
+            return new RectangleF(b.X + inner + i * (w + gap), b.Y + (b.Height - 40) / 2, w, 40);
+        }
+
+        void PaintPills(Graphics g, Row r, RectangleF b, bool focused)
+        {
+            int cur = PillIndex(r);
+            for (int i = 0; i < r.Pills.Length; i++)
+            {
+                Pill p = r.Pills[i];
+                RectangleF pr = PillRect(r, b, i);
+                bool en = p.IsEnabled, alert = en && p.Alert != null && p.Alert();
+                bool chosen = focused && i == cur && en;
+                Color bg = alert ? ErrBg : Control;
+                Color fg = !en ? Text3 : alert ? ErrOn : Text1;
+                if (chosen) { bg = alert ? Err : Accent; fg = OnAccent; }
+                Fill(g, bg, pr, 10);
+                if (!chosen && en) Stroke(g, alert ? Err : Line, new RectangleF(pr.X + .5f, pr.Y + .5f, pr.Width - 1, pr.Height - 1), 10, 1);
+                // icon and text centred together; the text is cut to fit
+                string text = p.Text();
+                float iw = 18, sp = 7;
+                float maxT = pr.Width - 20 - iw - sp;
+                if (TextW(g, text, f13sb) > maxT)
+                    while (text.Length > 2 && TextW(g, text + "…", f13sb) > maxT) text = text.Substring(0, text.Length - 1);
+                if (text != p.Text()) text += "…";
+                float tw = TextW(g, text, f13sb);
+                float x = pr.X + (pr.Width - (iw + sp + tw)) / 2;
+                Txt(g, p.Icon().ToString(), fIconSmall, fg, new RectangleF(x - 1, pr.Y, iw + 2, pr.Height), StringAlignment.Center);
+                Txt(g, text, f13sb, fg, new RectangleF(x + iw + sp - 1, pr.Y, tw + 4, pr.Height), StringAlignment.Near);
             }
         }
 
@@ -1125,12 +1386,19 @@ namespace TDPal
         {
             float inner = 12;
             bool adjusting = focused && (dragRow == r || Environment.TickCount - adjustUntil < 0);
-            // label (prominent: label over sub)
+            bool muted = r.Muted != null && r.Muted();
+            // icon (optional) and label (prominent: label over sub)
             var lr = new RectangleF(b.X + inner, b.Y, 128, b.Height);
+            if (r.Icon != null)
+            {
+                Color ic = dis ? TextDis : muted ? Text3 : focused ? Accent : Text2;
+                Txt(g, r.Icon().ToString(), fIcon, ic, new RectangleF(lr.X - 1, b.Y, 22, b.Height), StringAlignment.Center);
+                lr = new RectangleF(lr.X + 30, b.Y, 128 - 30, b.Height);
+            }
             if (r.Prominent && r.Sub != null)
             {
-                Txt(g, r.Label, f14, dis ? TextDis : Text1, new RectangleF(lr.X, b.Y + b.Height / 2 - 18, 128, 18), StringAlignment.Near);
-                Txt(g, r.Sub(), f12, dis ? TextDis : Text2, new RectangleF(lr.X, b.Y + b.Height / 2 + 1, 128, 16), StringAlignment.Near);
+                Txt(g, r.Label, f14, dis ? TextDis : Text1, new RectangleF(lr.X, b.Y + b.Height / 2 - 18, lr.Width, 18), StringAlignment.Near);
+                Txt(g, r.Sub(), f12, dis ? TextDis : Text2, new RectangleF(lr.X, b.Y + b.Height / 2 + 1, lr.Width, 16), StringAlignment.Near);
             }
             else Txt(g, r.Label, f14, dis ? TextDis : Text1, lr, StringAlignment.Near);
 
@@ -1138,9 +1406,11 @@ namespace TDPal
             float valW = err != null ? 84 : 56;
             var val = new RectangleF(b.Right - inner - valW, b.Y + b.Height / 2 - 12, valW, 24);
             float tx0 = b.X + inner + 128 + 12, tx1 = val.X - 12;
-            float th = r.Prominent ? 8 : 6;
+            int[] grad = r.Gradient != null && !dis ? r.Gradient() : null;
+            float th = grad != null ? 12 : r.Prominent ? 8 : 6;
             var trk = new RectangleF(tx0, b.Y + b.Height / 2 - th / 2, tx1 - tx0, th);
-            Fill(g, Track, trk, th / 2);
+            if (grad != null) FillGradient(g, grad, trk, th / 2);
+            else Fill(g, Track, trk, th / 2);
             if (err != null)
             {
                 Txt(g, err, f12, Err, val, StringAlignment.Far);
@@ -1152,8 +1422,8 @@ namespace TDPal
             float frac = positions > r.Min ? (v - r.Min) / (float)(positions - r.Min) : 0;
             frac = Math.Max(0, Math.Min(1, frac));
             bool off = r.OffEnd && r.Get() == 0;
-            Color fill = dis ? LineStrong : warn ? WarnC : focused ? Accent : FillC;
-            if (!off && frac > 0) Fill(g, fill, new RectangleF(trk.X, trk.Y, trk.Width * frac, th), th / 2);
+            Color fill = dis || muted ? LineStrong : warn ? WarnC : focused ? Accent : FillC;
+            if (!off && frac > 0 && grad == null) Fill(g, fill, new RectangleF(trk.X, trk.Y, trk.Width * frac, th), th / 2);
             if (r.Floor != null)
             {
                 float ff = (r.Floor() - r.Min) / (float)Math.Max(1, positions - r.Min);
@@ -1169,14 +1439,16 @@ namespace TDPal
             float knob = adjusting ? 24 : 18;
             if (adjusting) using (var halo = new SolidBrush(Color.FromArgb(89, Accent))) g.FillEllipse(halo, tcx - knob / 2 - 5, tcy - knob / 2 - 5, knob + 10, knob + 10);
             using (var bb = new SolidBrush(dis ? LineStrong : Text1)) g.FillEllipse(bb, tcx - knob / 2, tcy - knob / 2, knob, knob);
+            if (grad != null) // a dark ring: the knob stays visible on the light end of a colour track
+                using (var pen = new Pen(Color.FromArgb(150, 0, 0, 0), 1.5f)) g.DrawEllipse(pen, tcx - knob / 2, tcy - knob / 2, knob, knob);
 
-            string text = off ? "Off" : v + r.Unit;
-            if (adjusting)
+            string text = off ? "Off" : muted ? "Muted" : r.Format != null ? r.Format(v) : v + r.Unit;
+            if (adjusting && !muted)
             {
                 Fill(g, Accent, val, 6);
                 Txt(g, text, f14sb, OnAccent, val, StringAlignment.Center);
             }
-            else Txt(g, text, f14sb, dis ? TextDis : warn ? WarnC : Text1, val, StringAlignment.Far);
+            else Txt(g, text, f14sb, dis ? TextDis : muted ? Text2 : warn ? WarnC : Text1, val, StringAlignment.Far);
         }
 
         // ---- icons (logical px) ----
@@ -1249,6 +1521,19 @@ namespace TDPal
                 loggedKeyPath = true; // PadCapture's hook normally swallows these first
                 AppLog.Write("controller capture: arrow keys arrive as key messages");
             }
+            if (PickRow != null)
+                switch (keyData)
+                {
+                    case Keys.Up: PickMove(0, -1); return true;
+                    case Keys.Down: PickMove(0, 1); return true;
+                    case Keys.Left: PickMove(-1, 0); return true;
+                    case Keys.Right: PickMove(1, 0); return true;
+                    case Keys.Enter:
+                    case Keys.Space: PickChoose(pickCursor); return true;
+                    case Keys.Escape: ClosePicker(); return true;
+                    case Keys.PageUp:
+                    case Keys.PageDown: return true;
+                }
             switch (keyData)
             {
                 case Keys.Up: MoveFocus(-1); return true;
@@ -1337,6 +1622,12 @@ namespace TDPal
         void PressAt(PointF p, bool touch)
         {
             fingerDown = false; tapId = null;
+            if (PickRow != null) // a mouse picks at once, a finger when it lifts
+            {
+                dragRow = null; dragDecided = false; dragScroll = false;
+                if (touch) { fingerDown = true; dragStart = p; } else PickTapAt(p);
+                return;
+            }
             if (chipSelector && (chipLeft.Contains(p) || chipRight.Contains(p))) { core.SetOwnSettings(chipRight.Contains(p)); return; }
             foreach (var t in tabHits)
                 if (t.Key.Contains(p))
@@ -1358,7 +1649,12 @@ namespace TDPal
         {
             tabFocus = false; chipFocus = false;
             focusByTab[CurrentTab.Name] = r.Id;
-            if (r.Type == RowType.Slider)
+            if (r.Type == RowType.Slider && r.IconTap != null && p.X < 8 + 12 + 30)
+            {
+                dragRow = null; // a tap on the icon (volume: mute) is not a drag
+                r.IconTap();
+            }
+            else if (r.Type == RowType.Slider)
             {
                 dragRow = r;
                 RectangleF t = TrackRect(r);
@@ -1375,6 +1671,13 @@ namespace TDPal
                     r.Select(Math.Max(0, Math.Min(n - 1, idx)));
                 }
             }
+            else if (r.Type == RowType.Buttons)
+            {
+                var b = new RectangleF(8, r.Y, 424, r.H);
+                float cy = p.Y - bodyTop + scrollY;
+                for (int i = 0; i < r.Pills.Length; i++)
+                    if (PillRect(r, b, i).Contains(p.X, cy)) { PressPill(r, i); return; }
+            }
             else PressA(r);
             Invalidate();
         }
@@ -1382,6 +1685,7 @@ namespace TDPal
         void DragTo(PointF p)
         {
             if (!fingerDown) return;
+            if (PickRow != null) { if (Math.Abs(p.X - dragStart.X) > 8 || Math.Abs(p.Y - dragStart.Y) > 8) fingerDown = false; return; } // a drag is not a tap
             float dx = p.X - dragStart.X, dy = p.Y - dragStart.Y;
             if (!dragDecided && (Math.Abs(dx) > 8 || Math.Abs(dy) > 8))
             {
@@ -1401,6 +1705,13 @@ namespace TDPal
 
         void Release()
         {
+            if (PickRow != null)
+            {
+                if (fingerDown) PickTapAt(dragStart);
+                fingerDown = false; tapId = null;
+                Invalidate();
+                return;
+            }
             if (fingerDown && tapId != null && !dragDecided)
             {
                 Row r = RowAt(dragStart);
@@ -1433,6 +1744,8 @@ namespace TDPal
             if (ignoreFirstPoll) { prevButtons = b; ignoreFirstPoll = false; return; }
             ushort pressed = (ushort)(b & ~prevButtons);
             prevButtons = b;
+            if (PickRow != null) { PickPad(b, pressed); return; }
+            pickId = null; // its row went away
 
             if ((pressed & Native.XI_LB) != 0) SwitchTab(-1);
             if ((pressed & Native.XI_RB) != 0) SwitchTab(1);
@@ -1492,7 +1805,7 @@ namespace TDPal
                 capture.Dispose(); // puts the controller back in XInput mode before the app exits
                 padTimer.Dispose();
                 wakeTimer.Dispose();
-                foreach (Font f in new[] { f15sb, f14, f14sb, f13, f13sb, f12, f12sb, f11, f11b, f10b, px11sb }) if (f != null) f.Dispose();
+                foreach (Font f in new[] { f15sb, f14, f14sb, f13, f13sb, f12, f12sb, f11, f11b, f10b, fIcon, fIconSmall, px11sb }) if (f != null) f.Dispose();
             }
             FreeBuffer();
             base.Dispose(disposing);
