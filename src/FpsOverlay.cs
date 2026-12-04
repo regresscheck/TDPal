@@ -93,7 +93,7 @@ namespace TDPal
                 double fps = pid != 0 ? counter.Fps((int)pid) : -1;
                 number = fps < 0 ? "" : Math.Round(fps).ToString("0");
             }
-            TopMost = true; // stay above a game that was brought to the front
+            Native.KeepOnTop(Handle); // stay above a game that was brought to the front
             Render();
         }
 

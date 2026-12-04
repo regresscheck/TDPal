@@ -138,6 +138,12 @@ namespace TDPal
         [DllImport("user32.dll")] internal static extern short GetAsyncKeyState(int vKey);
 
         [DllImport("user32.dll")] internal static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
+
+        // Puts a window back above the other topmost windows without activating it. Form.TopMost = true does the same
+        // through SetWindowPos without SWP_NOACTIVATE: while TDPal is in the foreground that takes the focus, which
+        // closed the tray menu half a second after it opened.
+        internal static void KeepOnTop(IntPtr hwnd) { SetWindowPos(hwnd, (IntPtr)(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10); } // NOSIZE, NOMOVE, NOACTIVATE
         [DllImport("user32.dll")] internal static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
         [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(IntPtr hwnd);
         [DllImport("user32.dll")] internal static extern bool BringWindowToTop(IntPtr hwnd);
