@@ -22,6 +22,25 @@ namespace TDPal
     }
     internal enum Level { Normal, Accent, Ok, Warn, Error }
 
+    // A Choice row's picker: one page per tab, each with groups of options laid out Columns a line.
+    internal sealed class PickPage
+    {
+        public string Name;
+        public int Columns = 4;
+        public string[] Mods;             // "Hold with" switches above the groups (e.g. Ctrl), or null
+        public int[] ModBits;             // each switch's bit; the value carries them << 8
+        public readonly List<PickGroup> Groups = new List<PickGroup>();
+    }
+
+    internal sealed class PickGroup
+    {
+        public string Name;               // heading; empty: none
+        public string Summary;            // a folding group's row: what is inside
+        public bool Folds;                // shown as one row that opens to its options (one open at a time)
+        public string[] Labels;
+        public int[] Values;
+    }
+
     internal sealed class Row
     {
         public RowType Type;
@@ -67,11 +86,12 @@ namespace TDPal
         public Action<int> Select;
         public bool Stacked;              // 72 high, label line above the bar (4 to 6 options)
 
-        // Choice: the row shows Value() and A opens a grid of Options (as for a segment: Selected / Select, -1 = none
-        // of them), in groups of Groups[i] options under GroupNames[i] (an empty name: no heading), up to 4 a line.
-        public int[] Groups;
-        public string[] GroupNames;
-        public string PickTitle;          // above the grid
+        // Choice: the row shows Value() and A opens a picker over the tabs and the list: PickPages as tabs, each a
+        // grid of groups. PickGet / PickSet hold the value: an option's number, plus a page's modifier bits << 8.
+        public List<PickPage> PickPages;
+        public Func<int> PickGet;
+        public Action<int> PickSet;
+        public string PickTitle;          // above the picker, followed by Value()
 
         // Toggle
         public Func<bool> On;
@@ -548,11 +568,92 @@ namespace TDPal
             return r;
         }
 
-        // Back button choices, in the grid's order: the controller's key numbers (PadVibration) and their names.
-        static readonly int[] BackKeys = { 9, 10, 11, 12, 5, 6, 19, 20, 7, 8, 14, 15, 1, 2, 3, 4, PadVibration.BackMacro, PadVibration.BackNone };
-        static readonly string[] BackNames = { "A", "B", "X", "Y", "LB", "RB", "LT", "RT", "L3", "R3", "View", "Menu", "Up", "Down", "Left", "Right", "Acer macro", "Nothing" };
-        static readonly string[] BackLongNames = { "A", "B", "X", "Y", "LB", "RB", "LT", "RT", "L3 (left stick)", "R3 (right stick)", "View", "Menu",
-                                                   "D-pad up", "D-pad down", "D-pad left", "D-pad right", "Acer macro", "Nothing" };
+        // ---- Back buttons ----
+        // The picker's pages: the controller's key numbers (PadVibration) in the order shown. A keyboard key's value
+        // carries the "Hold with" switches as PadVibration.Mod* << 8.
+        static PickGroup G(string name, string summary, bool folds, params object[] labelValue)
+        {
+            var g = new PickGroup { Name = name, Summary = summary, Folds = folds, Labels = new string[labelValue.Length / 2], Values = new int[labelValue.Length / 2] };
+            for (int i = 0; i < g.Labels.Length; i++) { g.Labels[i] = (string)labelValue[2 * i]; g.Values[i] = (int)labelValue[2 * i + 1]; }
+            return g;
+        }
+
+        static readonly List<PickPage> BackPages = MakeBackPages();
+
+        static List<PickPage> MakeBackPages()
+        {
+            var pad = new PickPage { Name = "Gamepad" };
+            pad.Groups.Add(G("Buttons", null, false, "A", 9, "B", 10, "X", 11, "Y", 12));
+            pad.Groups.Add(G("Shoulders and triggers", null, false, "LB", 5, "RB", 6, "LT", 19, "RT", 20));
+            pad.Groups.Add(G("Sticks and menus", null, false, "L3", 7, "R3", 8, "View", 14, "Menu", 15));
+            pad.Groups.Add(G("D-pad", null, false, "Up", 1, "Down", 2, "Left", 3, "Right", 4));
+            pad.Groups.Add(G("", null, false, "Acer macro", PadVibration.BackMacro, "Nothing", PadVibration.BackNone));
+
+            var kb = new PickPage
+            {
+                Name = "Keyboard", Columns = 6,
+                Mods = new[] { "Ctrl", "Shift", "Alt", "Win" },
+                ModBits = new[] { PadVibration.ModCtrl, PadVibration.ModShift, PadVibration.ModAlt, PadVibration.ModWin },
+            };
+            kb.Groups.Add(G("Common", "Esc, Tab, Enter, Space…", true, "Esc", 50, "Tab", 77, "Enter", 103, "Space", 119, "Bksp", 76, "Caps", 91));
+            var letters = new List<object>();
+            foreach (char c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ") { letters.Add(c.ToString()); letters.Add(LetterKey(c)); }
+            kb.Groups.Add(G("Letters", "A–Z", true, letters.ToArray()));
+            kb.Groups.Add(G("Numbers", "0–9", true, "1", 64, "2", 65, "3", 66, "4", 67, "5", 68, "6", 69, "7", 70, "8", 71, "9", 72, "0", 73));
+            var f = new List<object>();
+            for (int i = 1; i <= 12; i++) { f.Add("F" + i); f.Add(50 + i); }
+            kb.Groups.Add(G("F keys", "F1–F12", true, f.ToArray()));
+            kb.Groups.Add(G("Arrows and editing", "↑ ↓ ← →, Home, Del…", true, "↑", 128, "↓", 129, "←", 130, "→", 131,
+                "Ins", 122, "Del", 125, "Home", 123, "End", 126, "PgUp", 124, "PgDn", 127));
+            kb.Groups.Add(G("Symbols", "- = [ ] ; ' , . /", true, "`", 63, "-", 74, "=", 75, "[", 88, "]", 89, "\\", 90,
+                ";", 101, "'", 102, ",", 112, ".", 113, "/", 114));
+            var num = new List<object> { "Num", 132, "/", 133, "*", 134, "-", 135, "+", 136, ".", 137 };
+            for (int i = 0; i <= 9; i++) { num.Add(i.ToString()); num.Add(139 + i); }
+            num.Add("Enter"); num.Add(138);
+            kb.Groups.Add(G("Number pad", "Num 0–9, + − * /", true, num.ToArray()));
+            kb.Groups.Add(G("Modifier keys", "Shift, Ctrl, Alt, Win", true, "Shift", 104, "Ctrl", 116, "Alt", 118, "Win", 117,
+                "R Shift", 115, "R Ctrl", 121, "R Alt", 120));
+
+            var media = new PickPage { Name = "Media" };
+            media.Groups.Add(G("Playback", null, false, "Play", 149, "Stop", 150, "Previous", 152, "Next", 151));
+            media.Groups.Add(G("Volume", null, false, "Down", 154, "Up", 153, "Mute", 155));
+
+            var mouse = new PickPage { Name = "Mouse" };
+            mouse.Groups.Add(G("Buttons", null, false, "Left", 200, "Right", 202, "Middle", 201));
+            mouse.Groups.Add(G("Side buttons", null, false, "Back", 203, "Forward", 204));
+            mouse.Groups.Add(G("Wheel", null, false, "Up", 205, "Down", 206));
+            return new List<PickPage> { pad, kb, media, mouse };
+        }
+
+        // The controller numbers letters in keyboard rows (Q W E R T Y…), not A to Z.
+        static int LetterKey(char c) { return new Dictionary<char, int> {
+            { 'Q', 78 }, { 'W', 79 }, { 'E', 80 }, { 'R', 81 }, { 'T', 82 }, { 'Y', 83 }, { 'U', 84 }, { 'I', 85 }, { 'O', 86 }, { 'P', 87 },
+            { 'A', 92 }, { 'S', 93 }, { 'D', 94 }, { 'F', 95 }, { 'G', 96 }, { 'H', 97 }, { 'J', 98 }, { 'K', 99 }, { 'L', 100 },
+            { 'Z', 105 }, { 'X', 106 }, { 'C', 107 }, { 'V', 108 }, { 'B', 109 }, { 'N', 110 }, { 'M', 111 } }[c]; }
+
+        // "Ctrl + Shift + F5", "D-pad up", "Volume up"; null if the value is none of the picker's.
+        public static string BackText(int v)
+        {
+            if (v < 0) return null;
+            int key = v & 0xFF, mods = v >> 8;
+            foreach (PickPage p in BackPages)
+                foreach (PickGroup g in p.Groups)
+                {
+                    int i = Array.IndexOf(g.Values, key);
+                    if (i < 0 || (mods != 0 && p.Mods == null)) continue;
+                    string name = g.Labels[i];
+                    if (p.Name == "Gamepad") name = g.Name == "D-pad" ? "D-pad " + name.ToLowerInvariant() : name == "L3" ? "L3 (left stick)" : name == "R3" ? "R3 (right stick)" : name;
+                    else if (p.Name == "Media") name = g.Name == "Volume" ? "Volume " + name.ToLowerInvariant() : name;
+                    else if (p.Name == "Mouse") name = g.Name == "Wheel" ? "Wheel " + name.ToLowerInvariant() : g.Name == "Side buttons" ? "Mouse " + name.ToLowerInvariant() : name + " click";
+                    else if (g.Name == "Number pad") name = name == "Num" ? "Num Lock" : "Num " + name;
+                    else if (g.Name == "Modifier keys" && !name.StartsWith("R ")) name = "Left " + name;
+                    string s = "";
+                    if (p.Mods != null)
+                        for (int m = 0; m < p.Mods.Length; m++) if ((mods & p.ModBits[m]) != 0) s += p.Mods[m] + " + ";
+                    return s + name;
+                }
+            return null;
+        }
 
         Row BackRow(string id, string label, int which)
         {
@@ -561,12 +662,10 @@ namespace TDPal
             {
                 Type = RowType.Choice, Id = id, Label = label,
                 PickTitle = label + " acts as",
-                Options = BackNames,
-                Groups = new[] { 4, 4, 4, 4, 2 },
-                GroupNames = new[] { "Buttons", "Shoulders and triggers", "Sticks and menus", "D-pad", "" },
-                Selected = delegate { return Array.IndexOf(BackKeys, get()); },
-                Select = delegate(int i) { if (BackKeys[i] != get()) core.SetBack(which, BackKeys[i]); },
-                Value = delegate { int i = Array.IndexOf(BackKeys, get()); return i >= 0 ? BackLongNames[i] : "Set in PredatorSense"; },
+                PickPages = BackPages,
+                PickGet = get,
+                PickSet = delegate(int v) { if (v != get()) core.SetBack(which, v); },
+                Value = delegate { return BackText(get()) ?? "Set in PredatorSense"; },
             };
         }
 

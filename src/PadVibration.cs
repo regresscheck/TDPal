@@ -208,24 +208,52 @@ namespace TDPal
         // speed, then the key it acts as. Type 1 = acts as that key (held for as long as the back button is held),
         // type 2 = plays the macro stored after the record (PredatorSense's setting; the macro itself is left alone).
         // Key numbers: 1-4 D-pad, 5/6 LB/RB, 7/8 L3/R3, 9-12 A B X Y, 14 View, 15 Menu, 19/20 LT/RT, 255 nothing.
+        // Keyboard keys 50-156 (letters in keyboard rows), mouse 200-206. A key can be held with Ctrl, Shift, Alt and
+        // Win: the record has 5 key slots, pressed together (the controller presses modifiers first in any order);
+        // TDPal puts the modifiers in the slots before the key.
         public const int BackMacro = 0, BackNone = 255;
+        public const int ModCtrl = 1, ModShift = 2, ModAlt = 4, ModWin = 8;   // value bits 8-11
+        static readonly int[] ModKeys = { 116, 104, 118, 117 };               // left Ctrl, left Shift, left Alt, Win
         static readonly int[] BackOffsets = { 0x0BA, 0x163 };
         static readonly int[] BackOwnKeys = { 17, 18 };
 
-        // Each value: the key the button acts as, BackMacro, or -1 (something else, e.g. a type this doesn't know).
+        // Each value: the key the button acts as (plus Mod* << 8), BackMacro, or -1 (something this doesn't know).
         public bool ReadBack(out int m1, out int m2)
         {
             m1 = m2 = -1;
             lock (gate)
             {
-                byte[] a = ReadBytes(BackOffsets[0], 4), b = a == null ? null : ReadBytes(BackOffsets[1], 4);
+                byte[] a = ReadBytes(BackOffsets[0], 8), b = a == null ? null : ReadBytes(BackOffsets[1], 8);
                 if (b == null) return false;
                 m1 = BackValue(a); m2 = BackValue(b);
                 return true;
             }
         }
 
-        static int BackValue(byte[] rec) { return rec[0] == 2 ? BackMacro : rec[0] == 1 ? rec[3] : -1; }
+        static int BackValue(byte[] rec)
+        {
+            if (rec[0] == 2) return BackMacro;
+            if (rec[0] != 1) return -1;
+            int key = -1, mods = 0;
+            for (int i = 3; i < 8 && rec[i] != 0; i++)
+            {
+                int m = Array.IndexOf(ModKeys, (int)rec[i]);
+                bool last = i == 7 || rec[i + 1] == 0;
+                if (!last && m >= 0) mods |= 1 << m;      // a modifier before the key
+                else if (last) key = rec[i];
+                else return -1;                            // two keys that are not modifiers: not set by TDPal
+            }
+            return key < 0 ? -1 : key | (mods << 8);
+        }
+
+        static byte[] BackMap(int v)
+        {
+            var map = new byte[5];
+            int n = 0;
+            for (int m = 0; m < ModKeys.Length; m++) if ((v >> 8 & (1 << m)) != 0) map[n++] = (byte)ModKeys[m];
+            map[n] = (byte)v;
+            return map;
+        }
 
         // Writes the records that differ (flags and turbo speed kept) and saves them to flash.
         public bool WriteBack(int m1, int m2)
@@ -237,11 +265,14 @@ namespace TDPal
                 for (int i = 0; i < 2; i++)
                 {
                     if (want[i] < 0) continue;
-                    byte[] rec = ReadBytes(BackOffsets[i], 4);
+                    byte[] rec = ReadBytes(BackOffsets[i], 8);
                     if (rec == null) { ok = false; continue; }
                     if (BackValue(rec) == want[i]) continue;
                     bool macro = want[i] == BackMacro;
-                    ok &= WriteBytes(BackOffsets[i], new[] { (byte)(macro ? 2 : 1), rec[1], rec[2], (byte)(macro ? BackOwnKeys[i] : want[i]) });
+                    var data = new byte[8];
+                    data[0] = (byte)(macro ? 2 : 1); data[1] = rec[1]; data[2] = rec[2];
+                    if (macro) data[3] = (byte)BackOwnKeys[i]; else Array.Copy(BackMap(want[i]), 0, data, 3, 5);
+                    ok &= WriteBytes(BackOffsets[i], data);
                     changed = true;
                 }
                 if (changed && ok) ok = Send(new byte[] { 0x22 }, 0x06, 2000, null) != null;

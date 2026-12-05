@@ -599,7 +599,7 @@ namespace TDPal
         }
 
         static string BackText(int m1, int m2) { return "M1 " + BackName(m1) + ", M2 " + BackName(m2); }
-        static string BackName(int v) { return v == PadVibration.BackMacro ? "macro" : v == PadVibration.BackNone ? "nothing" : v < 0 ? "other" : "key " + v; }
+        static string BackName(int v) { return v == PadVibration.BackMacro ? "macro" : v == PadVibration.BackNone ? "nothing" : v < 0 ? "other" : "key " + (v & 0xFF) + (v >> 8 != 0 ? " with modifiers " + (v >> 8) : ""); }
 
         // which: 1 = M1, 2 = M2. Written and saved at once (a choice, not a drag); the latest choice wins.
         public void SetBack(int which, int value)

@@ -32,7 +32,8 @@ namespace TDPal
         readonly AppCore core;
         readonly PanelModel model;
         readonly Timer padTimer = new Timer();
-        readonly float s; // DPI scale
+        float s; // pixels per layout unit, from the screen's size (Native.ScreenScale), see PlaceOnScreen
+        internal Rectangle forcedWorkArea; // for test pictures: the work area as at another display scale (the taskbar's height follows it)
         float H = 576;
 
         readonly Font f15sb, f14, f14sb, f13, f13sb, f12, f12sb, f11, f11b, f10b, fIcon, fIconSmall;
@@ -66,7 +67,9 @@ namespace TDPal
         {
             this.core = core;
             model = new PanelModel(core);
-            using (Graphics g = CreateGraphics()) s = g.DpiX / 96f;
+            Rectangle screen, work;
+            Native.PrimaryScreen(out screen, out work);
+            s = Native.ScreenScale(screen);
 
             f15sb = Px("Segoe UI Semibold", 15, FontStyle.Regular);
             f14 = Px("Segoe UI", 14, FontStyle.Regular);
@@ -137,6 +140,14 @@ namespace TDPal
             if (traceInput) TraceInput(ref m);
             if (m.Msg == 0x00FF) capture.OnRawInput(m.LParam); // WM_INPUT
             if (m.Msg == WM_MOUSEACTIVATE) { m.Result = (IntPtr)MA_NOACTIVATE; return; }
+            // The display scale changed (Settings, while TDPal runs): Windows suggests a new rectangle, but the panel
+            // places itself. The scale, resolution or taskbar changing moves the work area too. A closed panel is
+            // placed again when it opens.
+            if (m.Msg == Native.WM_DPICHANGED || m.Msg == Native.WM_DISPLAYCHANGE || m.Msg == Native.WM_SETTINGCHANGE)
+            {
+                if (Visible) BeginInvoke((MethodInvoker)delegate { if (Visible) { PlaceOnScreen(); Invalidate(); } });
+                if (m.Msg == Native.WM_DPICHANGED) { m.Result = IntPtr.Zero; return; }
+            }
             if (m.Msg == 0x024B) { m.Result = (IntPtr)3; return; } // WM_POINTERACTIVATE: PA_NOACTIVATE
             if ((m.Msg >= 0x0245 && m.Msg <= 0x0247 || m.Msg == 0x024C) && TouchPointer(ref m)) return;
             if (m.Msg == 0x0218 && (long)m.WParam == 0x8013 && m.LParam != IntPtr.Zero) // WM_POWERBROADCAST, PBT_POWERSETTINGCHANGE
@@ -310,11 +321,16 @@ namespace TDPal
 
         void PlaceOnScreen()
         {
-            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            Rectangle screen, wa;
+            Native.PrimaryScreen(out screen, out wa);
+            if (!forcedWorkArea.IsEmpty) wa = forcedWorkArea;
+            float scale = Native.ScreenScale(screen);
+            bool rescaled = scale != s;
+            if (rescaled) { AppLog.Write("panel scale " + s + " -> " + scale + " (screen " + screen.Width + "x" + screen.Height + ")"); s = scale; }
             float maxH = wa.Height / s - 2 * EdgeGap;
             float h = Math.Min(576, maxH);
             var size = new Size((int)Math.Round(W * s), (int)Math.Round(h * s));
-            if (size != Size || Region == null)
+            if (size != Size || Region == null || rescaled)
             {
                 Size = size;
                 H = h;
@@ -598,80 +614,223 @@ namespace TDPal
             return r.AName != null ? r.AName() : null;
         }
 
-        // ================= choice grid (a Choice row's options, over the tabs and the list) =================
+        // ================= choice picker (a Choice row's pages of options, over the tabs and the list) =================
+        // A title with a close button, a strip of the row's PickPages (LB / RB), then the page's list, which scrolls:
+        // the "Hold with" switches, then each group, either a heading over its options or one row that opens to them.
 
-        string pickId;   // the open grid's row, null while closed
-        int pickCursor;  // the option the controller is on
+        enum PickKind { Tab, Heading, Mod, Fold, Option }
+
+        sealed class PickItem
+        {
+            public PickKind Kind;
+            public RectangleF R;   // tabs: panel coordinates; the rest: list coordinates (0 = top of the list)
+            public int Group, Index;
+        }
+
+        string pickId;        // the open picker's row, null while closed
+        int pickPage;         // its tab
+        int pickOpen = -1;    // the open folding group on that page
+        int pickMods;         // the "Hold with" switches that are on (the page's ModBits)
+        int pickCursor;       // the item the controller is on (index into PickItems)
+        float pickScroll, pickScrollStart, pickContentH;
+        bool pickDragging;
 
         // Resolved again each time: every change rebuilds the rows.
         Row PickRow { get { return pickId == null ? null : CurrentTab.Rows.Find(x => x.Id == pickId && x.Type == RowType.Choice); } }
 
+        RectangleF PickSheet { get { return new RectangleF(8, tabsTop, 424, bodyBottom - tabsTop); } }
+        RectangleF PickClose { get { RectangleF sh = PickSheet; return new RectangleF(sh.Right - 12 - 36, sh.Y + 2, 36, 36); } }
+        float PickListTop(Row r) { return PickSheet.Y + 40 + (r.PickPages.Count > 1 ? 38 : 0) + 4; }
+        float PickViewH(Row r) { return PickSheet.Bottom - PickListTop(r); }
+
         void OpenPicker(Row r)
         {
             pickId = r.Id;
-            int sel = r.Selected();
-            pickCursor = sel >= 0 ? sel : 0;
+            pickPage = 0; pickOpen = -1; pickMods = 0; pickScroll = 0; pickDragging = false;
+            int v = r.PickGet(), page, group, index;
+            if (FindPickValue(r, v, out page, out group, out index))
+            {
+                pickPage = page;
+                PickPage p = r.PickPages[page];
+                if (p.Groups[group].Folds) pickOpen = group;
+                if (p.Mods != null) pickMods = v >> 8;
+                List<PickItem> items = PickItems(r);
+                pickCursor = items.FindIndex(x => x.Kind == PickKind.Option && x.Group == group && x.Index == index);
+            }
+            else pickCursor = -1;
+            if (pickCursor < 0) pickCursor = FirstListItem(PickItems(r));
+            PickEnsureVisible(r);
             dragRow = null;
             Invalidate();
         }
 
-        void ClosePicker() { pickId = null; Invalidate(); }
+        void ClosePicker() { pickId = null; pickDragging = false; Invalidate(); }
 
-        void PickChoose(int i)
+        // The page, group and option of a value; false if it is none of them.
+        static bool FindPickValue(Row r, int v, out int page, out int group, out int index)
         {
-            Row r = PickRow;
-            pickId = null;
-            if (r != null && i >= 0 && i < r.Options.Length) r.Select(i);
+            page = group = index = -1;
+            if (v < 0) return false;
+            for (int p = 0; p < r.PickPages.Count; p++)
+            {
+                PickPage pg = r.PickPages[p];
+                if ((v >> 8) != 0 && pg.Mods == null) continue;
+                for (int gi = 0; gi < pg.Groups.Count; gi++)
+                {
+                    int i = Array.IndexOf(pg.Groups[gi].Values, v & 0xFF);
+                    if (i >= 0) { page = p; group = gi; index = i; return true; }
+                }
+            }
+            return false;
+        }
+
+        static int FirstListItem(List<PickItem> items)
+        {
+            int i = items.FindIndex(x => x.Kind != PickKind.Tab && x.Kind != PickKind.Heading);
+            return Math.Max(0, i);
+        }
+
+        List<PickItem> PickItems(Row r)
+        {
+            var items = new List<PickItem>();
+            RectangleF sh = PickSheet;
+            int pages = r.PickPages.Count;
+            if (pages > 1)
+            {
+                float x0 = sh.X + 12 + 30, w = (sh.Width - 24 - 60) / pages;
+                for (int i = 0; i < pages; i++) items.Add(new PickItem { Kind = PickKind.Tab, R = new RectangleF(x0 + i * w, sh.Y + 42, w, 34), Index = i });
+            }
+            PickPage page = r.PickPages[Math.Min(pickPage, pages - 1)];
+            float left = sh.X + 12, full = sh.Width - 24, gap = 5, cellH = 34, y = 4;
+            if (page.Mods != null)
+            {
+                items.Add(new PickItem { Kind = PickKind.Heading, R = new RectangleF(left, y, full, 22), Group = -1 });
+                y += 22;
+                float w = (full - gap * (page.Mods.Length - 1)) / page.Mods.Length;
+                for (int m = 0; m < page.Mods.Length; m++) items.Add(new PickItem { Kind = PickKind.Mod, R = new RectangleF(left + m * (w + gap), y, w, cellH), Index = m });
+                y += cellH + 12;
+            }
+            for (int gi = 0; gi < page.Groups.Count; gi++)
+            {
+                PickGroup g = page.Groups[gi];
+                if (g.Folds)
+                {
+                    items.Add(new PickItem { Kind = PickKind.Fold, R = new RectangleF(left, y, full, 36), Group = gi });
+                    y += 36 + 4;
+                    if (gi != pickOpen) continue;
+                    y += 2;
+                }
+                else if (!string.IsNullOrEmpty(g.Name))
+                {
+                    items.Add(new PickItem { Kind = PickKind.Heading, R = new RectangleF(left, y, full, 22), Group = gi });
+                    y += 22;
+                }
+                else y += 6;
+                int cols = page.Columns, n = g.Values.Length;
+                // A group shorter than a line shares the width; a longer one keeps the grid, its last line left-aligned.
+                float cw = n < cols ? (full - gap * (n - 1)) / n : (full - gap * (cols - 1)) / cols;
+                int perLine = n < cols ? n : cols;
+                for (int i = 0; i < n; i++)
+                    items.Add(new PickItem { Kind = PickKind.Option, R = new RectangleF(left + (i % perLine) * (cw + gap), y + (i / perLine) * (cellH + gap), cw, cellH), Group = gi, Index = i });
+                y += ((n + perLine - 1) / perLine) * (cellH + gap) + (g.Folds ? 8 : 6);
+            }
+            pickContentH = y + 4;
+            return items;
+        }
+
+        // An item's rectangle in panel coordinates.
+        RectangleF PickScreen(Row r, PickItem it)
+        {
+            if (it.Kind == PickKind.Tab) return it.R;
+            return new RectangleF(it.R.X, it.R.Y + PickListTop(r) - pickScroll, it.R.Width, it.R.Height);
+        }
+
+        void PickClampScroll(Row r) { pickScroll = Math.Max(0, Math.Min(pickScroll, pickContentH - PickViewH(r))); }
+
+        void PickEnsureVisible(Row r)
+        {
+            List<PickItem> items = PickItems(r);
+            if (pickCursor < 0 || pickCursor >= items.Count) return;
+            PickItem it = items[pickCursor];
+            if (it.Kind == PickKind.Tab) return;
+            float view = PickViewH(r), top = it.R.Y, bottom = it.R.Bottom;
+            if (it.Kind == PickKind.Mod) top = 0;                                    // with its heading
+            int k = pickCursor - 1;
+            if (it.Kind == PickKind.Option && k >= 0 && items[k].Kind == PickKind.Heading) top = items[k].R.Y;
+            if (top - 4 < pickScroll) pickScroll = top - 4;
+            else if (bottom + 6 > pickScroll + view) pickScroll = bottom + 6 - view;
+            PickClampScroll(r);
+        }
+
+        void SetPickPage(Row r, int page, bool cursorOnTab)
+        {
+            int n = r.PickPages.Count;
+            pickPage = (page % n + n) % n;
+            pickOpen = -1; pickScroll = 0;
+            List<PickItem> items = PickItems(r);
+            pickCursor = cursorOnTab ? items.FindIndex(x => x.Kind == PickKind.Tab && x.Index == pickPage) : FirstListItem(items);
             Invalidate();
         }
 
-        RectangleF PickSheet { get { return new RectangleF(8, tabsTop, 424, bodyBottom - tabsTop); } }
-        RectangleF PickClose { get { RectangleF sh = PickSheet; return new RectangleF(sh.Right - 12 - 36, sh.Y + 2, 36, 36); } }
-
-        // Where each option sits, and each group's heading (NaN: no heading). Up to 4 a line; fewer share the width.
-        RectangleF[] PickCells(Row r, out float[] headY)
+        void PickActivate(Row r, int i)
         {
-            RectangleF sh = PickSheet;
-            var cells = new RectangleF[r.Options.Length];
-            headY = new float[r.Groups.Length];
-            float inner = 12, gap = 6, cellH = 36, x0 = sh.X + inner, full = sh.Width - 2 * inner;
-            float y = sh.Y + 44;
-            int k = 0;
-            for (int gi = 0; gi < r.Groups.Length && k < cells.Length; gi++)
+            List<PickItem> items = PickItems(r);
+            if (i < 0 || i >= items.Count) return;
+            PickItem it = items[i];
+            PickPage page = r.PickPages[pickPage];
+            switch (it.Kind)
             {
-                bool named = !string.IsNullOrEmpty(r.GroupNames[gi]);
-                headY[gi] = named ? y : float.NaN;
-                y += named ? 22 : 8;
-                for (int start = 0; start < r.Groups[gi] && k < cells.Length; start += 4)
+                case PickKind.Tab: SetPickPage(r, it.Index, true); return;
+                case PickKind.Mod: pickMods ^= page.ModBits[it.Index]; pickCursor = i; break;
+                case PickKind.Fold:
                 {
-                    int n = Math.Min(4, r.Groups[gi] - start);
-                    float w = (full - gap * (n - 1)) / n;
-                    for (int j = 0; j < n && k < cells.Length; j++) cells[k++] = new RectangleF(x0 + j * (w + gap), y, w, cellH);
-                    y += cellH + gap;
+                    pickOpen = pickOpen == it.Group ? -1 : it.Group;
+                    items = PickItems(r);
+                    if (pickOpen >= 0) // show the opened options, then the group's own row
+                    {
+                        pickCursor = items.FindLastIndex(x => x.Kind == PickKind.Option && x.Group == pickOpen);
+                        PickEnsureVisible(r);
+                    }
+                    pickCursor = items.FindIndex(x => x.Kind == PickKind.Fold && x.Group == it.Group);
+                    PickEnsureVisible(r);
+                    break;
+                }
+                case PickKind.Option:
+                {
+                    int v = page.Groups[it.Group].Values[it.Index];
+                    if (page.Mods != null) v |= pickMods << 8;
+                    ClosePicker();
+                    r.PickSet(v);
+                    return;
                 }
             }
-            return cells;
+            Invalidate();
         }
 
-        // To the nearest option in that direction: up/down to the closest line, then the closest option on it;
-        // left/right along the same line only. Stops at the edges.
+        // To the nearest item in that direction: up/down to the closest line, then the closest item on it;
+        // left/right along the same line only. On the tab strip left/right switches the page.
         void PickMove(int dx, int dy)
         {
             Row r = PickRow;
             if (r == null) return;
-            float[] hy;
-            RectangleF[] c = PickCells(r, out hy);
-            RectangleF a = c[Math.Max(0, Math.Min(c.Length - 1, pickCursor))];
+            List<PickItem> items = PickItems(r);
+            if (pickCursor < 0 || pickCursor >= items.Count) { pickCursor = FirstListItem(items); Invalidate(); return; }
+            PickItem cur = items[pickCursor];
+            if (cur.Kind == PickKind.Tab && dx != 0) { SetPickPage(r, pickPage + dx, true); return; }
+            RectangleF a = PickScreen(r, cur);
             int best = -1;
             float bestScore = float.MaxValue;
-            for (int i = 0; i < c.Length; i++)
+            for (int i = 0; i < items.Count; i++)
             {
-                float ddx = (c[i].X + c[i].Width / 2) - (a.X + a.Width / 2), ddy = c[i].Y - a.Y, score;
+                if (items[i].Kind == PickKind.Heading || i == pickCursor) continue;
+                if (items[i].Kind == PickKind.Tab && items[i].Index != pickPage) continue; // up reaches the current tab
+                RectangleF c = PickScreen(r, items[i]);
+                float ddx = (c.X + c.Width / 2) - (a.X + a.Width / 2), ddy = c.Y - a.Y, score;
                 if (dy != 0) { if (Math.Abs(ddy) < 1 || Math.Sign(ddy) != dy) continue; score = Math.Abs(ddy) * 1000 + Math.Abs(ddx); }
                 else { if (Math.Abs(ddy) >= 1 || Math.Abs(ddx) < 1 || Math.Sign(ddx) != dx) continue; score = Math.Abs(ddx); }
                 if (score < bestScore) { bestScore = score; best = i; }
             }
-            if (best >= 0) { pickCursor = best; Invalidate(); }
+            if (best >= 0) { pickCursor = best; PickEnsureVisible(r); Invalidate(); }
         }
 
         void PickTapAt(PointF p)
@@ -679,21 +838,43 @@ namespace TDPal
             Row r = PickRow;
             if (r == null) return;
             if (PickClose.Contains(p)) { ClosePicker(); return; }
-            float[] hy;
-            RectangleF[] c = PickCells(r, out hy);
-            for (int i = 0; i < c.Length; i++) if (c[i].Contains(p)) { pickCursor = i; PickChoose(i); return; }
+            float listTop = PickListTop(r);
+            List<PickItem> items = PickItems(r);
+            for (int i = 0; i < items.Count; i++)
+            {
+                if (items[i].Kind == PickKind.Heading) continue;
+                if (items[i].Kind != PickKind.Tab && (p.Y < listTop || p.Y > PickSheet.Bottom)) continue; // scrolled out of view
+                if (PickScreen(r, items[i]).Contains(p)) { PickActivate(r, i); return; }
+            }
         }
 
         void PickPad(ushort b, ushort pressed)
         {
+            Row r = PickRow;
+            if ((pressed & Native.XI_LB) != 0) SetPickPage(r, pickPage - 1, false);
+            if ((pressed & Native.XI_RB) != 0) SetPickPage(r, pickPage + 1, false);
             int vdir = (b & Native.XI_UP) != 0 ? -1 : (b & Native.XI_DOWN) != 0 ? 1 : 0;
             if (vdir == 0) vertHold = 0;
             else if (vertHold++ == 0 || (vertHold > 12 && (vertHold - 12) % 4 == 0)) PickMove(0, vdir);
             int hdir = (b & Native.XI_LEFT) != 0 ? -1 : (b & Native.XI_RIGHT) != 0 ? 1 : 0;
             if (hdir == 0) horzHold = 0;
             else if (horzHold++ == 0 || (horzHold > 12 && (horzHold - 12) % 4 == 0)) PickMove(hdir, 0);
-            if ((pressed & Native.XI_A) != 0) PickChoose(pickCursor);
-            else if ((pressed & Native.XI_B) != 0) ClosePicker(); // only the grid: B's release doesn't close the panel
+            if ((pressed & Native.XI_A) != 0) PickActivate(r, pickCursor);
+            else if ((pressed & Native.XI_B) != 0) ClosePicker(); // only the picker: B's release doesn't close the panel
+        }
+
+        // The footer's A for the item under the cursor.
+        string PickAName(Row r)
+        {
+            List<PickItem> items = PickItems(r);
+            if (pickCursor < 0 || pickCursor >= items.Count) return null;
+            switch (items[pickCursor].Kind)
+            {
+                case PickKind.Tab: return null;
+                case PickKind.Mod: return "Switch";
+                case PickKind.Fold: return items[pickCursor].Group == pickOpen ? "Fold" : "Open";
+                default: return "Choose";
+            }
         }
 
         // Covers the tab strip and the list (the panel's outline and the footer stay).
@@ -701,32 +882,104 @@ namespace TDPal
         {
             RectangleF sh = PickSheet;
             using (var br = new SolidBrush(Surface)) g.FillRectangle(br, 1, sh.Y, W - 2, sh.Height);
-            Txt(g, r.PickTitle ?? r.Label, f14sb, Text1, new RectangleF(sh.X + 12, sh.Y + 2, sh.Width - 24 - 40, 36), StringAlignment.Near);
+            List<PickItem> items = PickItems(r);
+            PickClampScroll(r);
+            PickPage page = r.PickPages[pickPage];
+
+            // title: "M1 (right) acts as" and the current setting in the accent colour
+            string title = (r.PickTitle ?? r.Label) + " ", val = r.Value();
+            float tx = sh.X + 12, tw = TextW(g, title, f14sb), room = sh.Width - 24 - 44;
+            Txt(g, title, f14sb, Text1, new RectangleF(tx, sh.Y + 2, Math.Min(tw + 2, room), 36), StringAlignment.Near);
+            if (tw < room) Txt(g, Fit(g, val, f14sb, room - tw), f14sb, Accent, new RectangleF(tx + tw, sh.Y + 2, room - tw, 36), StringAlignment.Near);
             RectangleF x = PickClose;
             Fill(g, Control, x, 8);
             Txt(g, "", fIconSmall, Text2, x, StringAlignment.Center);
             using (var pen = new Pen(Line, 1)) g.DrawLine(pen, sh.X + 12, sh.Y + 40.5f, sh.Right - 12, sh.Y + 40.5f);
-            float[] hy;
-            RectangleF[] c = PickCells(r, out hy);
-            for (int gi = 0; gi < hy.Length; gi++)
-                if (!float.IsNaN(hy[gi])) Tracked(g, r.GroupNames[gi].ToUpperInvariant(), f11b, Text2, sh.X + 12, hy[gi] + 12, .7f);
-            int sel = r.Selected();
-            for (int i = 0; i < c.Length; i++)
+
+            // the page strip
+            if (r.PickPages.Count > 1)
             {
-                bool cur = i == pickCursor, chosen = i == sel;
-                if (cur) Fill(g, Accent, c[i], 8);
-                else if (chosen)
+                float mid = sh.Y + 42 + 17;
+                KeyCap(g, "LB", sh.X + 12, mid);
+                KeyCap(g, "RB", sh.Right - 12 - 22, mid);
+                for (int i = 0; i < items.Count && items[i].Kind == PickKind.Tab; i++)
                 {
-                    Fill(g, FocusFill, c[i], 8);
-                    Stroke(g, Accent, new RectangleF(c[i].X + .75f, c[i].Y + .75f, c[i].Width - 1.5f, c[i].Height - 1.5f), 8, 1.5f);
+                    PickItem it = items[i];
+                    bool on = it.Index == pickPage, cur = i == pickCursor;
+                    if (cur)
+                    {
+                        Fill(g, FocusFill, it.R, 8);
+                        Stroke(g, Accent, new RectangleF(it.R.X + 1, it.R.Y + 1, it.R.Width - 2, it.R.Height - 2), 7, 2);
+                    }
+                    Txt(g, r.PickPages[it.Index].Name, on ? f13sb : f13, on ? Text1 : Text2, it.R, StringAlignment.Center);
+                    if (on && !cur) Fill(g, Accent, new RectangleF(it.R.X + 10, it.R.Bottom - 3, it.R.Width - 20, 3), 1.5f);
                 }
-                else
-                {
-                    Fill(g, Control, c[i], 8);
-                    Stroke(g, ControlStrong, new RectangleF(c[i].X + .5f, c[i].Y + .5f, c[i].Width - 1, c[i].Height - 1), 8, 1);
-                }
-                Txt(g, r.Options[i], cur || chosen ? f13sb : f13, cur ? OnAccent : chosen ? Accent : Text1, c[i], StringAlignment.Center);
             }
+
+            // the list, clipped to its area
+            float listTop = PickListTop(r), view = PickViewH(r);
+            GraphicsState st = g.Save();
+            g.IntersectClip(new RectangleF(1, listTop, W - 2, view));
+            int v = r.PickGet();
+            for (int i = 0; i < items.Count; i++)
+            {
+                PickItem it = items[i];
+                if (it.Kind == PickKind.Tab) continue;
+                RectangleF c = PickScreen(r, it);
+                if (c.Bottom < listTop - 2 || c.Y > listTop + view + 2) continue;
+                bool cur = i == pickCursor;
+                switch (it.Kind)
+                {
+                    case PickKind.Heading:
+                        Tracked(g, (it.Group < 0 ? "Hold with" : page.Groups[it.Group].Name).ToUpperInvariant(), f11b, Text2, c.X, c.Y + 11, .7f);
+                        break;
+                    case PickKind.Mod:
+                        PaintPickCell(g, c, page.Mods[it.Index], cur, (pickMods & page.ModBits[it.Index]) != 0);
+                        break;
+                    case PickKind.Fold:
+                    {
+                        PickGroup grp = page.Groups[it.Group];
+                        bool open = it.Group == pickOpen;
+                        Fill(g, cur || open ? FocusFill : SurfaceInset, c, 8);
+                        if (cur) Stroke(g, Accent, new RectangleF(c.X + 1, c.Y + 1, c.Width - 2, c.Height - 2), 7, 2);
+                        Txt(g, grp.Name, f13sb, Text1, new RectangleF(c.X + 12, c.Y, 180, c.Height), StringAlignment.Near);
+                        if (grp.Summary != null) Txt(g, grp.Summary, f11, Text2, new RectangleF(c.Right - 36 - 200, c.Y, 200, c.Height), StringAlignment.Far);
+                        Txt(g, open ? "" : "", fIconSmall, open ? Accent : Text2, new RectangleF(c.Right - 32, c.Y, 24, c.Height), StringAlignment.Center);
+                        break;
+                    }
+                    case PickKind.Option:
+                    {
+                        int ov = page.Groups[it.Group].Values[it.Index];
+                        bool chosen = v >= 0 && (page.Mods != null ? (v & 0xFF) == ov : v == ov);
+                        PaintPickCell(g, c, page.Groups[it.Group].Labels[it.Index], cur, chosen);
+                        break;
+                    }
+                }
+            }
+            g.Restore(st);
+            if (pickContentH > view + 0.5f)
+            {
+                float th = Math.Max(24, view * view / pickContentH);
+                float ty = listTop + (view - th) * (pickScroll / (pickContentH - view));
+                Fill(g, LineStrong, new RectangleF(W - 5, ty, 3, th), 1.5f);
+            }
+        }
+
+        // An option or a switch: the controller's cursor fills it, the current choice (or a switch that is on) is outlined.
+        void PaintPickCell(Graphics g, RectangleF c, string text, bool cur, bool chosen)
+        {
+            if (cur) Fill(g, Accent, c, 8);
+            else if (chosen)
+            {
+                Fill(g, FocusFill, c, 8);
+                Stroke(g, Accent, new RectangleF(c.X + .75f, c.Y + .75f, c.Width - 1.5f, c.Height - 1.5f), 8, 1.5f);
+            }
+            else
+            {
+                Fill(g, Control, c, 8);
+                Stroke(g, ControlStrong, new RectangleF(c.X + .5f, c.Y + .5f, c.Width - 1, c.Height - 1), 8, 1);
+            }
+            Txt(g, text, cur || chosen ? f13sb : f13, cur ? OnAccent : chosen ? Accent : Text1, c, StringAlignment.Center);
         }
 
         // ================= painting =================
@@ -1164,11 +1417,14 @@ namespace TDPal
             string a = ANameFor(focused);
             if (a != null) hints.Add(new KeyValuePair<string, string>("A", a));
             hints.Add(new KeyValuePair<string, string>("B", "Close"));
-            if (PickRow != null)
+            Row pick = PickRow;
+            if (pick != null)
             {
                 hints.Clear();
                 hints.Add(new KeyValuePair<string, string>("↕↔", "Move"));
-                hints.Add(new KeyValuePair<string, string>("A", "Choose"));
+                if (pick.PickPages.Count > 1) hints.Add(new KeyValuePair<string, string>("LB RB", "Tab"));
+                string pa = PickAName(pick);
+                if (pa != null) hints.Add(new KeyValuePair<string, string>("A", pa));
                 hints.Add(new KeyValuePair<string, string>("B", "Back"));
             }
             float x = W - 12;
@@ -1529,10 +1785,10 @@ namespace TDPal
                     case Keys.Left: PickMove(-1, 0); return true;
                     case Keys.Right: PickMove(1, 0); return true;
                     case Keys.Enter:
-                    case Keys.Space: PickChoose(pickCursor); return true;
+                    case Keys.Space: PickActivate(PickRow, pickCursor); return true;
                     case Keys.Escape: ClosePicker(); return true;
-                    case Keys.PageUp:
-                    case Keys.PageDown: return true;
+                    case Keys.PageUp: SetPickPage(PickRow, pickPage - 1, false); return true;
+                    case Keys.PageDown: SetPickPage(PickRow, pickPage + 1, false); return true;
                 }
             switch (keyData)
             {
@@ -1625,7 +1881,8 @@ namespace TDPal
             if (PickRow != null) // a mouse picks at once, a finger when it lifts
             {
                 dragRow = null; dragDecided = false; dragScroll = false;
-                if (touch) { fingerDown = true; dragStart = p; } else PickTapAt(p);
+                fingerDown = true; dragStart = p; pickScrollStart = pickScroll; pickDragging = false;
+                if (!touch) { fingerDown = false; PickTapAt(p); }
                 return;
             }
             if (chipSelector && (chipLeft.Contains(p) || chipRight.Contains(p))) { core.SetOwnSettings(chipRight.Contains(p)); return; }
@@ -1685,7 +1942,13 @@ namespace TDPal
         void DragTo(PointF p)
         {
             if (!fingerDown) return;
-            if (PickRow != null) { if (Math.Abs(p.X - dragStart.X) > 8 || Math.Abs(p.Y - dragStart.Y) > 8) fingerDown = false; return; } // a drag is not a tap
+            Row pick = PickRow;
+            if (pick != null) // a drag scrolls the list and is not a tap
+            {
+                if (!pickDragging && (Math.Abs(p.X - dragStart.X) > 8 || Math.Abs(p.Y - dragStart.Y) > 8)) pickDragging = true;
+                if (pickDragging) { pickScroll = pickScrollStart - (p.Y - dragStart.Y); PickClampScroll(pick); Invalidate(); }
+                return;
+            }
             float dx = p.X - dragStart.X, dy = p.Y - dragStart.Y;
             if (!dragDecided && (Math.Abs(dx) > 8 || Math.Abs(dy) > 8))
             {
@@ -1707,8 +1970,8 @@ namespace TDPal
         {
             if (PickRow != null)
             {
-                if (fingerDown) PickTapAt(dragStart);
-                fingerDown = false; tapId = null;
+                if (fingerDown && !pickDragging) PickTapAt(dragStart);
+                fingerDown = false; tapId = null; pickDragging = false;
                 Invalidate();
                 return;
             }

@@ -34,7 +34,7 @@ What else is in there:
 - Own settings per game: switch it on once and they apply whenever that game runs
 - Brightness, volume, mic mute, sound output and the touch keyboard on the first tab
 - Stick lights: any colour, and much dimmer than PredatorSense allows
-- Back buttons as real buttons: pick one, and holding M1 or M2 holds it
+- Back buttons as real buttons or keys: a gamepad button, a keyboard key (with Ctrl, Shift, Alt or Win), a media key or a mouse button, held for as long as M1 or M2 is
 - Acer's Quiet, Balanced, Turbo and Manual modes
 - Fan speed: Auto, Max or whatever you set
 - FPS cap and an FPS counter

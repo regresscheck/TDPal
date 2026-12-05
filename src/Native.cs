@@ -34,6 +34,39 @@ namespace TDPal
 
         internal const uint GENERIC_READ = 0x80000000, GENERIC_WRITE = 0x40000000, FILE_SHARE_RW = 3, OPEN_EXISTING = 3;
 
+        // The primary screen and its work area (without the taskbar) in pixels, as they are right now (WinForms'
+        // Screen keeps old values for a while after a change). TDPal is per-monitor DPI aware (app.manifest), so
+        // these are real pixels and Windows never stretches its windows.
+        [StructLayout(LayoutKind.Sequential)] internal struct POINT { public int X, Y; }
+        [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
+        [StructLayout(LayoutKind.Sequential)] struct MONITORINFO { public int cbSize; public RECT rcMonitor, rcWork; public int dwFlags; }
+        [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(POINT pt, uint flags);
+        [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr monitor, ref MONITORINFO info);
+        internal const int WM_DPICHANGED = 0x02E0, WM_DISPLAYCHANGE = 0x007E, WM_SETTINGCHANGE = 0x001A;
+
+        internal static void PrimaryScreen(out System.Drawing.Rectangle bounds, out System.Drawing.Rectangle work)
+        {
+            var info = new MONITORINFO();
+            info.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+            IntPtr mon = MonitorFromPoint(new POINT(), 1); // MONITOR_DEFAULTTOPRIMARY; the primary screen starts at 0,0
+            if (mon != IntPtr.Zero && GetMonitorInfo(mon, ref info))
+            {
+                bounds = System.Drawing.Rectangle.FromLTRB(info.rcMonitor.Left, info.rcMonitor.Top, info.rcMonitor.Right, info.rcMonitor.Bottom);
+                work = System.Drawing.Rectangle.FromLTRB(info.rcWork.Left, info.rcWork.Top, info.rcWork.Right, info.rcWork.Bottom);
+                return;
+            }
+            bounds = System.Windows.Forms.Screen.PrimaryScreen.Bounds;
+            work = System.Windows.Forms.Screen.PrimaryScreen.WorkingArea;
+        }
+
+        // How big TDPal draws: from the screen's size in pixels, not from Windows' display scale, so the panel is
+        // always the same part of the screen (on the Atlas 8: the full height and 46% of the width) whatever the
+        // scale or resolution. 1920x1200 gives 2, as 200% did before.
+        internal static float ScreenScale(System.Drawing.Rectangle screen)
+        {
+            return Math.Max(0.5f, Math.Min(screen.Height / 600f, screen.Width / 960f));
+        }
+
         internal static string[] HidPaths()
         {
             var list = new List<string>();

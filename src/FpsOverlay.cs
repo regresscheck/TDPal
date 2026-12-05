@@ -18,19 +18,21 @@ namespace TDPal
 
         readonly FpsCounter counter = new FpsCounter();
         readonly Timer timer = new Timer();
-        readonly float s;
+        float s; // pixels per layout unit, from the screen's size (Native.ScreenScale), see Place
         string number = "";
         bool na, hidden;
         int naSince;
 
         public FpsOverlay()
         {
-            using (Graphics g = CreateGraphics()) s = g.DpiX / 96f;
+            Rectangle screen, work;
+            Native.PrimaryScreen(out screen, out work);
+            s = Native.ScreenScale(screen);
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
             ShowInTaskbar = false;
             TopMost = true;
-            Size = new Size((int)Math.Ceiling(40 * s), (int)Math.Ceiling(20 * s)); // room for three digits and the outline
+            Size = SizeFor(s);
             Text = "TDPal FPS";
             timer.Interval = 500;
             timer.Tick += delegate { Tick(); };
@@ -51,13 +53,24 @@ namespace TDPal
 
         public string Error { get { return counter.Error; } }
 
+        static Size SizeFor(float scale) { return new Size((int)Math.Ceiling(40 * scale), (int)Math.Ceiling(20 * scale)); } // three digits and the outline
+
+        // Size and corner for the primary screen as it is now.
+        void Place()
+        {
+            Rectangle b, work;
+            Native.PrimaryScreen(out b, out work);
+            s = Native.ScreenScale(b);
+            var bounds = new Rectangle(b.Left + (int)(3 * s), b.Top + (int)(3 * s), SizeFor(s).Width, SizeFor(s).Height);
+            if (Bounds != bounds) Bounds = bounds;
+        }
+
         public void SetEnabled(bool on)
         {
             if (on && !Visible)
             {
                 counter.Start();
-                Rectangle b = Screen.PrimaryScreen.Bounds;
-                Location = new Point(b.Left + (int)(3 * s), b.Top + (int)(3 * s));
+                Place();
                 na = !counter.Running; naSince = Environment.TickCount; hidden = false;
                 number = "";
                 Show();
@@ -93,6 +106,7 @@ namespace TDPal
                 double fps = pid != 0 ? counter.Fps((int)pid) : -1;
                 number = fps < 0 ? "" : Math.Round(fps).ToString("0");
             }
+            Place(); // the resolution may have changed
             Native.KeepOnTop(Handle); // stay above a game that was brought to the front
             Render();
         }
