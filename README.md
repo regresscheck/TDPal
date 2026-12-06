@@ -32,6 +32,7 @@ It opens over the desktop and over games, and you can use it with the controller
 What else is in there:
 
 - Own settings per game: switch it on once and they apply whenever that game runs
+- Docked with an Xbox controller (or DS4Windows)? Hold View + Menu to open the panel
 - Brightness, volume, mic mute, sound output and the touch keyboard on the first tab
 - Stick lights: any colour, and much dimmer than PredatorSense allows
 - Back buttons as real buttons or keys: a gamepad button, a keyboard key (with Ctrl, Shift, Alt or Win), a media key or a mouse button, held for as long as M1 or M2 is

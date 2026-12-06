@@ -322,6 +322,21 @@ namespace TDPal
                 On = delegate { return core.WakeOnButton; },
                 SetOn = delegate(bool v) { if (v != core.WakeOnButton) core.SetWakeOnButton(v); },
             });
+            system.Rows.Add(new Row
+            {
+                Type = RowType.Toggle, Id = "s.otherpad", Label = "Open from another controller",
+                Hint = "Hold two buttons on an Xbox or DS4Windows controller",
+                On = delegate { return core.OpenFromOtherPad; },
+                SetOn = delegate(bool v) { if (v != core.OpenFromOtherPad) core.SetOpenFromOtherPad(v); },
+            });
+            if (core.OpenFromOtherPad)
+                system.Rows.Add(new Row
+                {
+                    Type = RowType.Segment, Id = "s.combo", Label = "Buttons to hold",
+                    Options = new[] { "View + Menu", "L3 + R3" },
+                    Selected = delegate { return core.OpenCombo; },
+                    Select = delegate(int i) { if (i != core.OpenCombo) core.SetOpenCombo(i); },
+                });
             if (core.ChargeLimitOk)
             {
                 system.Rows.Add(Section("Battery", null));
@@ -351,6 +366,7 @@ namespace TDPal
             system.Rows.Add(Info("Fan control", delegate { return core.FansOk; }, "Available", "Unavailable", Level.Warn));
             system.Rows.Add(Info("FPS cap (Intel driver)", delegate { return core.FrameLimitOk; }, "Available", "Unavailable", Level.Warn));
             system.Rows.Add(Info("Controller", delegate { return core.PadOk; }, "Connected", "Not found", Level.Warn));
+            system.Rows.Add(Info("Other controller", delegate { return core.OtherPadConnected(); }, "Connected", "None", Level.Normal));
             tabs.Add(system);
             return tabs;
         }

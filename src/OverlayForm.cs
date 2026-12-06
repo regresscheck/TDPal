@@ -48,6 +48,8 @@ namespace TDPal
         bool chipSelector;            // the chip was drawn as the Default / own settings choice
         RectangleF chipLeft, chipRight;
         readonly PadCapture capture;
+        readonly PadWatcher pads;     // other controllers: the combination that opens the panel, and the XInput slots in use
+        bool openedByOtherPad;        // opened with that combination, see SyncCapture
         IntPtr gameWindow;            // foreground window the panel took over from, to hand focus back
         float bodyTop, bodyBottom, tabsTop, scrollY, contentH;
         readonly List<KeyValuePair<RectangleF, string>> tabHits = new List<KeyValuePair<RectangleF, string>>();
@@ -95,6 +97,11 @@ namespace TDPal
             Text = "TDPal";
 
             capture = new PadCapture(core, this);
+            pads = new PadWatcher();
+            pads.Combo = core.OpenComboInForce;
+            pads.ComboHeld += OtherPadCombo;
+            core.OtherPadConnected = delegate { return pads.AnyOther; };
+            core.Changed += delegate { if (IsHandleCreated) BeginInvoke((MethodInvoker)delegate { pads.Combo = core.OpenComboInForce; }); };
             padTimer.Interval = 33;
             padTimer.Tick += PadTick;
             wakeTimer.Interval = 700;
@@ -158,6 +165,7 @@ namespace TDPal
                     bool off = Marshal.ReadInt32(m.LParam, 20) == 0;
                     if (off != screenOff) AppLog.Write(off ? "screen off" : "screen on");
                     screenOff = off;
+                    pads.ScreenOff = off;
                     core.SetScreenOff(off);
                     if (!off && wakePending) { wakePending = false; wakeTimer.Start(); }
                 }
@@ -256,6 +264,7 @@ namespace TDPal
             core.RefreshDisplayMode();
             core.RefreshBrightness();
             core.TrackGame(); // the profile chip is about the app in front right now
+            pads.Rescan(); // which controllers the panel reads (~3 ms)
             tabFocus = false; chipFocus = false;
             Rebuild();
             PlaceOnScreen();
@@ -275,6 +284,7 @@ namespace TDPal
             touchId = -1; fingerDown = false; tapId = null;
             closeOnRelease = false;
             ReleaseCapture();
+            openedByOtherPad = false;
             Hide();
             core.SetPanelOpen(false);
         }
@@ -285,6 +295,8 @@ namespace TDPal
         void SyncCapture()
         {
             int mode = Visible ? core.GameInput : AppCore.InputShared;
+            // The built-in controller's Desktop mode does nothing about another controller: take the foreground instead.
+            if (mode == AppCore.InputBlock && openedByOtherPad) mode = AppCore.InputFocus;
             bool wantCapture = mode == AppCore.InputBlock && core.PadOk;
             if (!wantCapture) { captureTried = false; capture.Stop(); }
             else if (!captureTried) // once per opening: if the controller refuses, the panel stays on XInput
@@ -2003,7 +2015,7 @@ namespace TDPal
             prevMouseDown = mouseDown;
 
             // While PadCapture holds the controller, XInput is frozen at its last report: only the capture counts.
-            ushort b = capture.Running ? (ushort)(capture.Poll() | (capture.Active ? 0 : ReadPad())) : ReadPad();
+            ushort b = capture.Running ? (ushort)(capture.Poll() | ReadPad(!capture.Active)) : ReadPad(true);
             if (ignoreFirstPoll) { prevButtons = b; ignoreFirstPoll = false; return; }
             ushort pressed = (ushort)(b & ~prevButtons);
             prevButtons = b;
@@ -2045,20 +2057,35 @@ namespace TDPal
             return false;
         }
 
-        static ushort ReadPad()
+        // Every connected controller counts (the built-in one and others), but only the slots PadWatcher knows to be
+        // in use are read: an empty slot costs ~0.2 ms a read. builtin false: the built-in controller is in Desktop
+        // mode (PadCapture) and its XInput state is frozen.
+        ushort ReadPad(bool builtin)
         {
+            ushort all = 0;
             for (int user = 0; user < 4; user++)
             {
+                if (!pads.IsConnected(user) || (!builtin && pads.IsBuiltin(user))) continue;
                 Native.XINPUT_STATE st;
-                if (Native.XInputGetState(user, out st) != 0) continue;
+                if (Native.XInputGetState(user, out st) != 0) { pads.Lost(user); continue; }
                 ushort b = st.Gamepad.wButtons;
                 if (st.Gamepad.sThumbLY > 16384) b |= Native.XI_UP;      // past 50 %
                 if (st.Gamepad.sThumbLY < -16384) b |= Native.XI_DOWN;
                 if (st.Gamepad.sThumbLX < -16384) b |= Native.XI_LEFT;
                 if (st.Gamepad.sThumbLX > 16384) b |= Native.XI_RIGHT;
-                return b;
+                all |= b;
             }
-            return 0;
+            return all;
+        }
+
+        // The combination held on another controller (PadWatcher): opens the panel, or closes it.
+        void OtherPadCombo(int user)
+        {
+            if (screenOff) return;
+            if (Visible) { HidePanel(); return; }
+            AppLog.Write("panel opened from the controller in XInput slot " + user);
+            openedByOtherPad = true;
+            ShowPanel();
         }
 
         protected override void Dispose(bool disposing)
@@ -2066,6 +2093,7 @@ namespace TDPal
             if (disposing)
             {
                 capture.Dispose(); // puts the controller back in XInput mode before the app exits
+                pads.Dispose();
                 padTimer.Dispose();
                 wakeTimer.Dispose();
                 foreach (Font f in new[] { f15sb, f14, f14sb, f13, f13sb, f12, f12sb, f11, f11b, f10b, fIcon, fIconSmall, px11sb }) if (f != null) f.Dispose();

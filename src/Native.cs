@@ -126,6 +126,20 @@ namespace TDPal
 
         [DllImport("xinput1_4.dll")] internal static extern int XInputGetState(int user, out XINPUT_STATE state);
 
+        // Undocumented (ordinal 108, Windows 8 and later; SDL uses it too): the capabilities plus the controller's USB IDs.
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct XINPUT_CAPABILITIES_EX
+        {
+            public byte Type, SubType;
+            public ushort Flags;
+            public XINPUT_GAMEPAD Gamepad;
+            public ushort LeftMotor, RightMotor;
+            public ushort VendorId, ProductId, VersionNumber, Unknown1;
+            public uint Unknown2;
+        }
+
+        [DllImport("xinput1_4.dll", EntryPoint = "#108")] internal static extern int XInputGetCapabilitiesEx(int one, int user, int flags, out XINPUT_CAPABILITIES_EX caps);
+
         [StructLayout(LayoutKind.Sequential)]
         internal struct XINPUT_VIBRATION { public ushort wLeftMotorSpeed, wRightMotorSpeed; }
 

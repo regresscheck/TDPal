@@ -72,6 +72,8 @@ namespace TDPal
             ShowFpsCounter = Settings.ReadBool("fps_counter", false);
             GameInput = Clamp(Settings.ReadInt("game_input", InputBlock), InputShared, InputBlock);
             WakeOnButton = Settings.ReadBool("wake_on_button", true);
+            OpenFromOtherPad = Settings.ReadBool("open_other_pad", true);
+            OpenCombo = Clamp(Settings.ReadInt("open_combo", PadWatcher.ComboViewMenu), PadWatcher.ComboViewMenu, PadWatcher.ComboSticks);
             if (!ProfileStore.Exists(DefaultName)) ProfileStore.Save(DefaultName, FromHardware());
             Current = Sanitize(ProfileStore.Load(DefaultName));
             AppLog.Write("start, pid " + Process.GetCurrentProcess().Id + "; profile " + ModeName(Current.Mode) + " " + Current.Pl1 + "/" + Current.Pl2 +
@@ -658,6 +660,28 @@ namespace TDPal
             WakeOnButton = on;
             Settings.WriteBool("wake_on_button", on);
             AppLog.Write("wake the screen with the Predator button " + (on ? "on" : "off"));
+            RaiseChanged();
+        }
+
+        // Opening the panel from another controller (PadWatcher): on or off, and the buttons to hold.
+        public bool OpenFromOtherPad { get; private set; }
+        public int OpenCombo { get; private set; }
+        public int OpenComboInForce { get { return OpenFromOtherPad ? OpenCombo : PadWatcher.ComboOff; } }
+        public Func<bool> OtherPadConnected = delegate { return false; }; // set by the panel, which owns the PadWatcher
+
+        public void SetOpenFromOtherPad(bool on)
+        {
+            OpenFromOtherPad = on;
+            Settings.WriteBool("open_other_pad", on);
+            AppLog.Write("open from another controller " + (on ? "on" : "off"));
+            RaiseChanged();
+        }
+
+        public void SetOpenCombo(int combo)
+        {
+            OpenCombo = Clamp(combo, PadWatcher.ComboViewMenu, PadWatcher.ComboSticks);
+            Settings.WriteInt("open_combo", OpenCombo);
+            AppLog.Write("open from another controller with " + (OpenCombo == PadWatcher.ComboViewMenu ? "View + Menu" : "L3 + R3"));
             RaiseChanged();
         }
 

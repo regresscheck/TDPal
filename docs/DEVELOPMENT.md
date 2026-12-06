@@ -32,6 +32,7 @@ The version comes from `VERSION`. Releases are built by GitHub Actions; see [REL
 | Touch keyboard | `ITipInvocation` (TabTip.exe), falling back to `osk.exe` |
 | FPS counter | ETW: DXGI and D3D9 `Present_Start`, counted per process |
 | Predator button | Controller `0502:F901` MI_02 Col04, input report `37 81 FF` |
+| Other controllers | XInput `XInputGetState`; `XInputGetCapabilitiesEx` (`xinput1_4` ordinal 108, undocumented) for the USB IDs that tell the built-in one apart |
 | Presses while open: Panel only | Controller gamepad mode on the same vendor HID: `0x26` reads it, `0x24 <mode> <M-keys>` sets it (1 XInput, 4 Desktop) |
 | Status header | RAPL energy counter, Acer `GetGamingSysInfo`, WMI `BatteryStatus` |
 
@@ -56,6 +57,7 @@ The version comes from `VERSION`. Releases are built by GitHub Actions; see [REL
 - **Limits:** PL1 8–40 W, PL2 at least PL1, up to 65 W.
 - **Exit** sets fans to Auto, restores the FPS cap from before TDPal first ran and turns CPU boost back on; the power mode stays. Killing the process skips this; uninstalling still does it.
 - **Predator button with the screen off:** the press only turns the screen on, like the power button; the panel stays closed. "Wake screen with Predator button" on the System tab turns this off (`wake_on_button` in `settings.ini`). Windows offers no documented way to light the screen from Modern Standby other than an alarm notification, so this uses `NtPowerInformation` level 77 (display burst), found by testing. A burst alone lasts about 25 s, so a one-pixel mouse move (and back) follows once the screen is on; Windows then applies its normal screen timeout.
+- **Other controllers** (System tab, "Open from another controller"): an Xbox controller, or the virtual one of DS4Windows or Steam Input, has no Predator button, so holding View + Menu (or L3 + R3) on it for 0.7 s opens or closes the panel (`src/PadWatcher.cs`). The built-in controller is left out (it reports `0502:F901`). It is on by default (`open_other_pad`, `open_combo` in `settings.ini`), and the Device section says whether another controller is connected. The panel reads every connected controller. Opened this way with "Panel only", it takes focus instead, since the built-in controller's Desktop mode does nothing about another one. Cost, measured on the Atlas 8: a read of an empty XInput slot takes ~3 M CPU cycles (~1 ms), so slots are looked up only at start, when Windows broadcasts a device change, when the screen comes on and when the panel opens. Only connected other controllers are read, 5 times a second, by a thread that sleeps in between (~2 M cycles a second in all; the same from a window timer cost twice that), and only while the screen is on. With no other controller nothing is read.
 - **Presses while this panel is open** (System tab): XInput can't be withheld from a game, so there are three levels.
   - *Game too:* the panel never takes focus and the game gets every press too.
   - *Take focus:* the panel takes the foreground while it is open and hands it back on close. Games that ignore the controller in the background stop reacting; some keep reading it, and exclusive-fullscreen games minimize.
@@ -78,4 +80,5 @@ Used by the installer. The exe always runs as administrator.
 
 - The panel doesn't show over exclusive fullscreen games, only borderless and windowed.
 - "Presses while this panel is open": Take focus minimizes exclusive-fullscreen games, pauses some others, and doesn't stop games that read the controller in the background. With Panel only, just the d-pad, A and B work in the panel, the left stick moves the mouse pointer, and a game that reads the keyboard or mouse through raw input still sees those arrow keys and clicks.
+- Other controllers: only XInput ones (Xbox, or a DualSense / DualShock through DS4Windows or Steam Input). The game still sees the combination and every press made in the panel with them.
 - The FPS cap applies to DirectX 9 and 11 games only; the FPS counter doesn't see Vulkan or OpenGL.
