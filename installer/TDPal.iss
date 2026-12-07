@@ -6,8 +6,9 @@
 ;   the FPS cap and CPU boost are put back; Restart Manager closes it only if that did not work.
 ; - "Start with Windows" is a logon task with highest privileges (TDPal needs administrator rights for fan
 ;   control), so it starts at sign-in without a UAC prompt. The app creates and removes the task itself.
-; - Uninstall runs "TDPal.exe --cleanup" (exit, remove the task, turn Acer's service back on if TDPal turned it off,
-;   reset fans, the FPS cap and CPU boost) and offers to delete the settings folder.
+; - Uninstall runs "TDPal.exe --cleanup" (exit, remove the task, turn Acer's service and PredatorSense's sign-in
+;   task back on if TDPal turned them off, reset fans, the FPS cap and CPU boost) and offers to delete the settings
+;   folder.
 ; - Setup refuses to run on PCs other than the Acer Predator Atlas 8.
 
 #define AppName "TDPal"

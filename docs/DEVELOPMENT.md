@@ -72,7 +72,7 @@ Used by the installer. The exe always runs as administrator.
 | Switch | What it does |
 |---|---|
 | `--exit` | Ask the running TDPal to exit normally; exit code 1 if it is still running after 20 s |
-| `--cleanup` | `--exit`, remove the sign-in task, turn Acer's service back on if TDPal turned it off, reset fans, the FPS cap and CPU boost |
+| `--cleanup` | `--exit`, remove the sign-in task, turn Acer's service and PredatorSense's sign-in task back on if TDPal turned them off, reset fans, the FPS cap and CPU boost |
 | `--startup on` / `off` | Create or remove the sign-in task |
 | `--check-device` | Exit code 0 on an Acer Predator Atlas 8 |
 

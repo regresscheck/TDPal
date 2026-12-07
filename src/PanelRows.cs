@@ -308,11 +308,12 @@ namespace TDPal
             });
             system.Rows.Add(new Row
             {
-                Type = RowType.Toggle, Id = "s.ps", Label = "PredatorSense on Predator button",
-                On = delegate { return core.PredatorSenseOnButton; },
+                Type = RowType.Toggle, Id = "s.ps", Label = "Disable PredatorSense",
+                Hint = "It won't start with Windows or open on the Predator button",
+                On = delegate { return !core.PredatorSenseOn; },
                 Busy = delegate { return core.PredatorSenseSwitching; },
-                BusyText = delegate { return core.PredatorSenseOnButton ? "Stopping…" : "Starting…"; },
-                SetOn = delegate(bool v) { if (v != core.PredatorSenseOnButton && !core.PredatorSenseSwitching) core.SetPredatorSenseOnButton(v); },
+                BusyText = delegate { return core.PredatorSenseOn ? "Stopping…" : "Starting…"; },
+                SetOn = delegate(bool v) { if (v == core.PredatorSenseOn && !core.PredatorSenseSwitching) core.SetPredatorSenseOn(!v); },
                 Sub = delegate { return SwitchFailed ? "Failed, try again" : null; },
                 SubLevel = delegate { return Level.Error; },
             });

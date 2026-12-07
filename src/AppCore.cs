@@ -68,7 +68,7 @@ namespace TDPal
 
             LoadManualX();
             frameLimit.RecordOriginal();
-            PredatorSenseOnButton = !AcerService.IsDisabled();
+            PredatorSenseOn = !AcerService.IsDisabled();
             ShowFpsCounter = Settings.ReadBool("fps_counter", false);
             GameInput = Clamp(Settings.ReadInt("game_input", InputBlock), InputShared, InputBlock);
             WakeOnButton = Settings.ReadBool("wake_on_button", true);
@@ -892,17 +892,18 @@ namespace TDPal
 
         public void ToggleKeyboard() { ThreadPool.QueueUserWorkItem(delegate { AppLog.Write(TouchKeyboard.Toggle()); }); }
 
-        // PredatorSense reacts to the Predator button only while Acer's central service runs.
-        public bool PredatorSenseOnButton { get; private set; }
+        // "Disable PredatorSense" (on while this is false): Acer's central service (PredatorSense on the Predator button)
+        // and the sign-in task that starts the app (AcerService in Program.cs). True while the service is not disabled.
+        public bool PredatorSenseOn { get; private set; }
         public bool PredatorSenseSwitching { get; private set; }
 
         public void RefreshPredatorSenseState()
         {
-            if (!PredatorSenseSwitching) PredatorSenseOnButton = !AcerService.IsDisabled();
+            if (!PredatorSenseSwitching) PredatorSenseOn = !AcerService.IsDisabled();
         }
 
         // Starting/stopping the service can take several seconds, so it runs off the UI thread.
-        public void SetPredatorSenseOnButton(bool enabled)
+        public void SetPredatorSenseOn(bool enabled)
         {
             if (PredatorSenseSwitching) return;
             PredatorSenseSwitching = true;
@@ -916,7 +917,7 @@ namespace TDPal
                 ui.Post(delegate
                 {
                     PredatorSenseSwitching = false;
-                    PredatorSenseOnButton = !AcerService.IsDisabled();
+                    PredatorSenseOn = !AcerService.IsDisabled();
                     if (error != null) LastError = error;
                     RaiseChanged();
                 }, null);

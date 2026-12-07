@@ -100,6 +100,7 @@ namespace TDPal
             }
             try { Startup.Set(false); } catch { code = 1; }
             try { if (AcerService.TurnedOffByTdpal && AcerService.IsDisabled()) AcerService.SetEnabled(true); } catch { code = 1; }
+            try { if (AcerService.TaskTurnedOffByTdpal) AcerService.SetLaunchTask(true); } catch { code = 1; }
             try { AppCore.RestoreHardwareDefaults(); } catch { code = 1; }
             try { using (var pad = new PadVibration()) PadCapture.Recover(pad); } catch { code = 1; } // only after a kill with the panel open
             AppLog.Write("cleanup " + (code == 0 ? "done" : "finished with errors"));
@@ -179,7 +180,7 @@ namespace TDPal
 
             var menu = new ContextMenuStrip();
             menu.Items.Add("Show panel", null, delegate { overlay.ShowPanel(); });
-            takeoverItem = new ToolStripMenuItem("PredatorSense on Predator button (Acer service)", null, delegate { ToggleTakeover(); });
+            takeoverItem = new ToolStripMenuItem("Disable PredatorSense", null, delegate { ToggleTakeover(); });
             startupItem = new ToolStripMenuItem("Start with Windows", null, delegate { ToggleStartup(); });
             menu.Items.Add(takeoverItem);
             menu.Items.Add(startupItem);
@@ -201,6 +202,7 @@ namespace TDPal
 
             button.PredatorPressed += delegate { overlay.BeginInvoke((MethodInvoker)overlay.PredatorPressed); };
             button.Start();
+            ThreadPool.QueueUserWorkItem(delegate { AcerService.UpgradeFromServiceOnly(); }); // runs schtasks.exe
 
             string warn = null;
             if (!core.EcOk) warn = "Acer EC device not found: TDP and mode control are unavailable.";
@@ -217,7 +219,7 @@ namespace TDPal
         void SyncMenu()
         {
             core.RefreshPredatorSenseState();
-            takeoverItem.Checked = core.PredatorSenseOnButton;
+            takeoverItem.Checked = !core.PredatorSenseOn;
             takeoverItem.Enabled = !core.PredatorSenseSwitching;
             startupItem.Checked = Startup.IsEnabled();
         }
@@ -225,7 +227,7 @@ namespace TDPal
         void ToggleTakeover()
         {
             core.RefreshPredatorSenseState();
-            core.SetPredatorSenseOnButton(!core.PredatorSenseOnButton);
+            core.SetPredatorSenseOn(!core.PredatorSenseOn);
         }
 
         void ToggleStartup()
@@ -260,11 +262,14 @@ namespace TDPal
         }
     }
 
-    // Acer's central service (AASHHSvc) runs AcerAgentService/AcerHardwareService, which open PredatorSense
-    // on the Predator button. TDP (I2C EC) and fans (WMI) do not depend on it.
+    // "Disable PredatorSense". Acer's central service (AASHHSvc) runs AcerAgentService/AcerHardwareService, which open
+    // PredatorSense on the Predator button; a scheduled task starts the PredatorSense app at every sign-in, and on
+    // start the app writes its own saved stick lighting to the controller (without the service too). The switch disables
+    // both. TDP (I2C EC), fans (WMI) and the Predator button (HID) do not depend on either.
     internal static class AcerService
     {
         const string Name = "AASHHSvc";
+        const string LaunchTask = @"\PredatorHandheldLauncher";
 
         public static bool IsDisabled()
         {
@@ -280,8 +285,35 @@ namespace TDPal
         // only in that case (not when it was turned off some other way).
         public static bool TurnedOffByTdpal { get { return Settings.ReadBool("acer_service_off_by_tdpal", false); } }
 
+        // The same for the sign-in task; set only when TDPal changed it.
+        public static bool TaskTurnedOffByTdpal { get { return Settings.ReadBool("acer_task_off_by_tdpal", false); } }
+
+        // Versions before 0.7 turned off only the service: when it is off because of TDPal and the task was never
+        // looked at, turn the task off too, once.
+        public static void UpgradeFromServiceOnly()
+        {
+            if (Settings.ReadInt("acer_task_off_by_tdpal", -1) != -1 || !TurnedOffByTdpal || !IsDisabled()) return;
+            try { SetLaunchTask(false); }
+            catch (Exception ex) { AppLog.Write("PredatorSense sign-in task: " + ex.Message); }
+        }
+
+        // Enables or disables the task, if Acer's software has it.
+        public static void SetLaunchTask(bool enabled)
+        {
+            if (Shell.Run("schtasks.exe", "/Query /TN " + LaunchTask) != 0)
+            {
+                Settings.WriteBool("acer_task_off_by_tdpal", false);
+                return;
+            }
+            int code = Shell.Run("schtasks.exe", "/Change /TN " + LaunchTask + (enabled ? " /ENABLE" : " /DISABLE"));
+            if (code != 0) throw new InvalidOperationException("schtasks.exe exit code " + code);
+            Settings.WriteBool("acer_task_off_by_tdpal", !enabled);
+            AppLog.Write("PredatorSense sign-in task " + (enabled ? "enabled" : "disabled"));
+        }
+
         public static void SetEnabled(bool enabled)
         {
+            if (enabled) SetLaunchTask(true);
             int code = Shell.Run("sc.exe", "config " + Name + " start= " + (enabled ? "auto" : "disabled"));
             if (code != 0) throw new InvalidOperationException("sc.exe exit code " + code);
             Settings.WriteBool("acer_service_off_by_tdpal", !enabled);
@@ -306,6 +338,7 @@ namespace TDPal
                         foreach (Process p in Process.GetProcessesByName(child)) { try { p.Kill(); } catch { } }
                 }
             }
+            if (!enabled) SetLaunchTask(false);
         }
     }
 

@@ -59,7 +59,7 @@ It only runs on the Atlas 8. To get rid of it, uninstall it like any other app i
 
 ### Does it replace PredatorSense?
 
-Yes. PredatorSense stays installed though, and out of the box the Predator button still opens it too. There's a switch for that on the System tab.
+Yes. PredatorSense stays installed though, and out of the box it still starts with Windows and opens on the Predator button. Each time it starts, it puts its own stick lights back. Turn on "Disable PredatorSense" on the System tab to stop all that.
 
 ### Smart App Control blocked the install
 
