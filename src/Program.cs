@@ -101,6 +101,7 @@ namespace TDPal
             try { Startup.Set(false); } catch { code = 1; }
             try { if (AcerService.TurnedOffByTdpal && AcerService.IsDisabled()) AcerService.SetEnabled(true); } catch { code = 1; }
             try { if (AcerService.TaskTurnedOffByTdpal) AcerService.SetLaunchTask(true); } catch { code = 1; }
+            try { if (AcerService.LightTurnedOffByTdpal) AcerService.SetLightService(true); } catch { code = 1; }
             try { AppCore.RestoreHardwareDefaults(); } catch { code = 1; }
             try { using (var pad = new PadVibration()) PadCapture.Recover(pad); } catch { code = 1; } // only after a kill with the panel open
             AppLog.Write("cleanup " + (code == 0 ? "done" : "finished with errors"));
@@ -202,7 +203,7 @@ namespace TDPal
 
             button.PredatorPressed += delegate { overlay.BeginInvoke((MethodInvoker)overlay.PredatorPressed); };
             button.Start();
-            ThreadPool.QueueUserWorkItem(delegate { AcerService.UpgradeFromServiceOnly(); }); // runs schtasks.exe
+            ThreadPool.QueueUserWorkItem(delegate { AcerService.UpgradeOlderSwitch(); }); // runs schtasks.exe, sc.exe
 
             string warn = null;
             if (!core.EcOk) warn = "Acer EC device not found: TDP and mode control are unavailable.";
@@ -262,39 +263,50 @@ namespace TDPal
         }
     }
 
-    // "Disable PredatorSense". Acer's central service (AASHHSvc) runs AcerAgentService/AcerHardwareService, which open
-    // PredatorSense on the Predator button; a scheduled task starts the PredatorSense app at every sign-in, and on
-    // start the app writes its own saved stick lighting to the controller (without the service too). The switch disables
-    // both. TDP (I2C EC), fans (WMI) and the Predator button (HID) do not depend on either.
+    // "Disable PredatorSense" turns off three things of Acer's, and turning it off again (or uninstalling) turns them
+    // back on:
+    // - the central service (AASHHSvc), whose AcerAgentService/AcerHardwareService open PredatorSense on the
+    //   Predator button;
+    // - the scheduled task that starts the PredatorSense app at every sign-in; on start the app writes its own saved
+    //   stick lighting to the controller (with or without the central service);
+    // - the lighting service (AcerLightingServiceHH), which starts a bundled OpenRGB and sets the stick lights to
+    //   Acer's default whenever it starts, so at every boot.
+    // TDP (I2C EC), fans (WMI), stick lights and the Predator button (HID) depend on none of them.
     internal static class AcerService
     {
         const string Name = "AASHHSvc";
+        const string LightName = "AcerLightingServiceHH";
         const string LaunchTask = @"\PredatorHandheldLauncher";
 
-        public static bool IsDisabled()
+        // The switch: on while the central service is disabled.
+        public static bool IsDisabled() { return StartType(Name) == 4; }
+
+        // -1 when the service is not installed.
+        static int StartType(string name)
         {
             try
             {
-                using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\" + Name))
-                    return k != null && Convert.ToInt32(k.GetValue("Start", 2)) == 4;
+                using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\" + name))
+                    return k == null ? -1 : Convert.ToInt32(k.GetValue("Start", 2));
             }
-            catch { return false; }
+            catch { return -1; }
         }
 
-        // True while the service is off because of TDPal's toggle, so uninstalling turns it back on
-        // only in that case (not when it was turned off some other way).
+        // True while each is off because of TDPal's switch, so uninstalling turns it back on only in that case (not
+        // when it was turned off some other way).
         public static bool TurnedOffByTdpal { get { return Settings.ReadBool("acer_service_off_by_tdpal", false); } }
-
-        // The same for the sign-in task; set only when TDPal changed it.
         public static bool TaskTurnedOffByTdpal { get { return Settings.ReadBool("acer_task_off_by_tdpal", false); } }
+        public static bool LightTurnedOffByTdpal { get { return Settings.ReadBool("acer_light_off_by_tdpal", false); } }
 
-        // Versions before 0.7 turned off only the service: when it is off because of TDPal and the task was never
-        // looked at, turn the task off too, once.
-        public static void UpgradeFromServiceOnly()
+        // Older versions turned off fewer of these. When the switch is on because of TDPal, turn off each one that was
+        // never looked at, once.
+        public static void UpgradeOlderSwitch()
         {
-            if (Settings.ReadInt("acer_task_off_by_tdpal", -1) != -1 || !TurnedOffByTdpal || !IsDisabled()) return;
-            try { SetLaunchTask(false); }
-            catch (Exception ex) { AppLog.Write("PredatorSense sign-in task: " + ex.Message); }
+            if (!TurnedOffByTdpal || !IsDisabled()) return;
+            if (Settings.ReadInt("acer_task_off_by_tdpal", -1) == -1)
+                try { SetLaunchTask(false); } catch (Exception ex) { AppLog.Write("PredatorSense sign-in task: " + ex.Message); }
+            if (Settings.ReadInt("acer_light_off_by_tdpal", -1) == -1)
+                try { SetLightService(false); } catch (Exception ex) { AppLog.Write("Acer lighting service: " + ex.Message); }
         }
 
         // Enables or disables the task, if Acer's software has it.
@@ -311,34 +323,57 @@ namespace TDPal
             AppLog.Write("PredatorSense sign-in task " + (enabled ? "enabled" : "disabled"));
         }
 
+        // Enables or disables the lighting service, if Acer's software has it.
+        public static void SetLightService(bool enabled)
+        {
+            if (StartType(LightName) == -1)
+            {
+                Settings.WriteBool("acer_light_off_by_tdpal", false);
+                return;
+            }
+            SetService(LightName, enabled);
+            Settings.WriteBool("acer_light_off_by_tdpal", !enabled);
+            if (!enabled) // its OpenRGB, if it outlived the service; not one the user runs from elsewhere
+                foreach (Process p in Process.GetProcessesByName("OpenRGB"))
+                {
+                    try { if (p.MainModule.FileName.IndexOf(@"\DriverStore\", StringComparison.OrdinalIgnoreCase) >= 0) p.Kill(); }
+                    catch { }
+                }
+            AppLog.Write("Acer lighting service " + (enabled ? "enabled" : "disabled"));
+        }
+
         public static void SetEnabled(bool enabled)
         {
-            if (enabled) SetLaunchTask(true);
-            int code = Shell.Run("sc.exe", "config " + Name + " start= " + (enabled ? "auto" : "disabled"));
-            if (code != 0) throw new InvalidOperationException("sc.exe exit code " + code);
+            if (enabled) { SetLaunchTask(true); SetLightService(true); }
+            SetService(Name, enabled);
             Settings.WriteBool("acer_service_off_by_tdpal", !enabled);
-            using (var sc = new ServiceController(Name))
+            if (!enabled)
             {
-                if (enabled)
+                foreach (string child in new[] { "AcerAgentService", "AcerHardwareService" })
+                    foreach (Process p in Process.GetProcessesByName(child)) { try { p.Kill(); } catch { } }
+                SetLaunchTask(false);
+                SetLightService(false);
+            }
+        }
+
+        // Start type automatic and running, or disabled and stopped.
+        static void SetService(string name, bool enabled)
+        {
+            int code = Shell.Run("sc.exe", "config " + name + " start= " + (enabled ? "auto" : "disabled"));
+            if (code != 0) throw new InvalidOperationException("sc.exe exit code " + code);
+            using (var sc = new ServiceController(name))
+            {
+                if (enabled && sc.Status != ServiceControllerStatus.Running)
                 {
-                    if (sc.Status != ServiceControllerStatus.Running)
-                    {
-                        sc.Start();
-                        sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(20));
-                    }
+                    sc.Start();
+                    sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(20));
                 }
-                else
+                else if (!enabled && sc.Status != ServiceControllerStatus.Stopped)
                 {
-                    if (sc.Status != ServiceControllerStatus.Stopped)
-                    {
-                        sc.Stop();
-                        sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(20));
-                    }
-                    foreach (string child in new[] { "AcerAgentService", "AcerHardwareService" })
-                        foreach (Process p in Process.GetProcessesByName(child)) { try { p.Kill(); } catch { } }
+                    sc.Stop();
+                    sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(20));
                 }
             }
-            if (!enabled) SetLaunchTask(false);
         }
     }
 

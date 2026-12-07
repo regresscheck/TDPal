@@ -309,7 +309,7 @@ namespace TDPal
             system.Rows.Add(new Row
             {
                 Type = RowType.Toggle, Id = "s.ps", Label = "Disable PredatorSense",
-                Hint = "It won't start with Windows or open on the Predator button",
+                Hint = "It won't start, open on the button or reset the lights",
                 On = delegate { return !core.PredatorSenseOn; },
                 Busy = delegate { return core.PredatorSenseSwitching; },
                 BusyText = delegate { return core.PredatorSenseOn ? "Stopping…" : "Starting…"; },

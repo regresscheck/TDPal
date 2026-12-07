@@ -892,8 +892,8 @@ namespace TDPal
 
         public void ToggleKeyboard() { ThreadPool.QueueUserWorkItem(delegate { AppLog.Write(TouchKeyboard.Toggle()); }); }
 
-        // "Disable PredatorSense" (on while this is false): Acer's central service (PredatorSense on the Predator button)
-        // and the sign-in task that starts the app (AcerService in Program.cs). True while the service is not disabled.
+        // "Disable PredatorSense" (on while this is false): Acer's central and lighting services and PredatorSense's
+        // sign-in task (AcerService in Program.cs). True while the central service is not disabled.
         public bool PredatorSenseOn { get; private set; }
         public bool PredatorSenseSwitching { get; private set; }
 
