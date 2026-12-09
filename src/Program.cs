@@ -203,7 +203,7 @@ namespace TDPal
 
             button.PredatorPressed += delegate { overlay.BeginInvoke((MethodInvoker)overlay.PredatorPressed); };
             button.Start();
-            ThreadPool.QueueUserWorkItem(delegate { AcerService.UpgradeOlderSwitch(); }); // runs schtasks.exe, sc.exe
+            ThreadPool.QueueUserWorkItem(delegate { AcerService.Enforce(); }); // runs schtasks.exe
 
             string warn = null;
             if (!core.EcOk) warn = "Acer EC device not found: TDP and mode control are unavailable.";
@@ -298,15 +298,32 @@ namespace TDPal
         public static bool TaskTurnedOffByTdpal { get { return Settings.ReadBool("acer_task_off_by_tdpal", false); } }
         public static bool LightTurnedOffByTdpal { get { return Settings.ReadBool("acer_light_off_by_tdpal", false); } }
 
-        // Older versions turned off fewer of these. When the switch is on because of TDPal, turn off each one that was
-        // never looked at, once.
-        public static void UpgradeOlderSwitch()
+        // At start: while the switch is on (turned on in TDPal and not off since), turn off again whatever is back on.
+        // Other tools and Acer's updates can turn these back on, some by writing the registry directly; and older
+        // versions of TDPal turned off fewer of them. Costs one schtasks.exe run when nothing changed.
+        public static void Enforce()
         {
-            if (!TurnedOffByTdpal || !IsDisabled()) return;
-            if (Settings.ReadInt("acer_task_off_by_tdpal", -1) == -1)
-                try { SetLaunchTask(false); } catch (Exception ex) { AppLog.Write("PredatorSense sign-in task: " + ex.Message); }
-            if (Settings.ReadInt("acer_light_off_by_tdpal", -1) == -1)
-                try { SetLightService(false); } catch (Exception ex) { AppLog.Write("Acer lighting service: " + ex.Message); }
+            if (!TurnedOffByTdpal) return;
+            var back = new System.Collections.Generic.List<string>();
+            if (!IsDisabled()) back.Add("Acer's central service");
+            if (TaskEnabled()) back.Add("PredatorSense's sign-in task");
+            int light = StartType(LightName);
+            if (light != -1 && light != 4) back.Add("Acer's lighting service");
+            if (back.Count == 0) return;
+            AppLog.Write("Disable PredatorSense: back on, turning off again: " + string.Join(", ", back.ToArray()));
+            try { SetEnabled(false); }
+            catch (Exception ex) { AppLog.Write("Disable PredatorSense: " + ex.Message); }
+        }
+
+        // False also when the task does not exist. Reads the task's XML, which is the same in every Windows language:
+        // <Enabled>false</Enabled> in its <Settings> when disabled, nothing when enabled.
+        static bool TaskEnabled()
+        {
+            string xml;
+            if (Shell.Run("schtasks.exe", "/Query /TN " + LaunchTask + " /XML", out xml) != 0) return false;
+            int a = xml.IndexOf("<Settings>", StringComparison.Ordinal), b = xml.IndexOf("</Settings>", StringComparison.Ordinal);
+            if (a < 0 || b < a) return false;
+            return xml.IndexOf("<Enabled>false</Enabled>", a, b - a, StringComparison.Ordinal) < 0;
         }
 
         // Enables or disables the task, if Acer's software has it.
@@ -401,7 +418,9 @@ namespace TDPal
 
     internal static class Shell
     {
-        public static int Run(string file, string args)
+        public static int Run(string file, string args) { string output; return Run(file, args, out output); }
+
+        public static int Run(string file, string args, out string output)
         {
             var psi = new ProcessStartInfo(file, args);
             psi.UseShellExecute = false;
@@ -410,8 +429,9 @@ namespace TDPal
             psi.RedirectStandardError = true;
             using (Process p = Process.Start(psi))
             {
-                p.StandardOutput.ReadToEnd();
-                p.StandardError.ReadToEnd();
+                p.ErrorDataReceived += delegate { }; // read stderr alongside, so neither pipe can fill up and block
+                p.BeginErrorReadLine();
+                output = p.StandardOutput.ReadToEnd();
                 p.WaitForExit(30000);
                 return p.HasExited ? p.ExitCode : -1;
             }
