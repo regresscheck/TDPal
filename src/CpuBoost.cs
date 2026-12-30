@@ -13,6 +13,10 @@ namespace TDPal
     // The plan keeps the value after the app exits, so what each plan had before is recorded in settings.ini
     // ("cpu_max_<plan>_<n>", -1 = nothing to put back) and written back when boost is turned on again, on exit
     // and on uninstall.
+    //
+    // The plan has a second setting that can keep turbo off: "processor performance boost mode" = 0 (disabled).
+    // TDPal never writes 0, but other tuning tools do and can leave it behind when they are removed; the CPU then
+    // stays at its base speed whatever the maximum state is. Turning boost on therefore clears a 0 as well.
     internal static class CpuBoost
     {
         const uint NoBoost = 99;
@@ -24,6 +28,9 @@ namespace TDPal
             new Guid("bc5038f7-23e0-4960-96da-33abaf5935ed"), // efficiency class 1
             new Guid("bc5038f7-23e0-4960-96da-33abaf5935ee"), // efficiency class 2
         };
+        static readonly Guid BoostMode = new Guid("be337238-0d82-4146-a960-4f3749d470c7");
+        const uint BoostModeDisabled = 0;
+        const uint BoostModeAggressive = 2; // what Windows' Balanced plan has by default
         static readonly object gate = new object();
 
         [DllImport("powrprof.dll")] static extern uint PowerGetActiveScheme(IntPtr root, out IntPtr scheme);
@@ -47,16 +54,26 @@ namespace TDPal
         // n: 0-2 = AC value of class 0-2, 3-5 = battery value of class 0-2.
         static bool Read(Guid scheme, int n, out uint value)
         {
-            Guid sub = Processor, setting = MaxState[n % 3];
-            return (n < 3 ? PowerReadACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, out value)
-                          : PowerReadDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, out value)) == 0;
+            return Read(scheme, MaxState[n % 3], n < 3, out value);
+        }
+
+        static bool Read(Guid scheme, Guid setting, bool ac, out uint value)
+        {
+            Guid sub = Processor;
+            return (ac ? PowerReadACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, out value)
+                       : PowerReadDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, out value)) == 0;
         }
 
         static bool Write(Guid scheme, int n, uint value)
         {
-            Guid sub = Processor, setting = MaxState[n % 3];
-            return (n < 3 ? PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, value)
-                          : PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, value)) == 0;
+            return Write(scheme, MaxState[n % 3], n < 3, value);
+        }
+
+        static bool Write(Guid scheme, Guid setting, bool ac, uint value)
+        {
+            Guid sub = Processor;
+            return (ac ? PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, value)
+                       : PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, value)) == 0;
         }
 
         static string Key(Guid scheme, int n) { return KeyPrefix + scheme.ToString("D") + "_" + n; }
@@ -94,6 +111,43 @@ namespace TDPal
                     else if (n % 3 == 0) ok = false; // the classes above 0 are optional
                 }
                 if (changed && PowerSetActiveScheme(IntPtr.Zero, ref scheme) != 0) ok = false;
+                return ok;
+            }
+        }
+
+        // True when the active plan's boost mode is "disabled", on AC or on battery: no turbo even at 100 %.
+        public static bool IsModeDisabled()
+        {
+            lock (gate)
+            {
+                Guid scheme;
+                uint v;
+                if (!ActiveScheme(out scheme)) return false;
+                return (Read(scheme, BoostMode, true, out v) && v == BoostModeDisabled)
+                    || (Read(scheme, BoostMode, false, out v) && v == BoostModeDisabled);
+            }
+        }
+
+        // Turns boost on: undoes TurnOff, then clears a disabled boost mode in the active plan. Any other mode is
+        // left as it is. Returns false if the plan could not be written.
+        public static bool TurnOn()
+        {
+            lock (gate)
+            {
+                bool ok = Restore(), changed = false;
+                Guid scheme;
+                if (!ActiveScheme(out scheme)) return ok;
+                foreach (bool ac in new[] { true, false })
+                {
+                    uint v;
+                    if (!Read(scheme, BoostMode, ac, out v) || v != BoostModeDisabled) continue;
+                    if (Write(scheme, BoostMode, ac, BoostModeAggressive)) changed = true; else ok = false;
+                }
+                if (changed)
+                {
+                    if (PowerSetActiveScheme(IntPtr.Zero, ref scheme) != 0) ok = false;
+                    AppLog.Write("CPU boost was disabled in the power plan (boost mode 0); enabled it");
+                }
                 return ok;
             }
         }

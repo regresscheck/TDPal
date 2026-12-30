@@ -367,7 +367,7 @@ namespace TDPal
                         }
                     }
                     if (FrameLimitOk && !frameLimit.Set(p.FpsCap)) error = "FPS cap write failed";
-                    if (!(p.CpuBoost ? CpuBoost.Restore() : CpuBoost.TurnOff())) error = "CPU boost write failed";
+                    if (!(p.CpuBoost ? CpuBoost.TurnOn() : CpuBoost.TurnOff())) error = "CPU boost write failed";
                     LastError = error;
                     AppLog.Write("apply " + ModeName(p.Mode) + (p.Mode == 3 ? " " + p.Pl1 + "/" + manualX + "/" + Math.Max(p.Pl1, p.Pl2) + " W" : "") +
                         ", fans " + FanModeName(guard ? Fans.Auto : p.FanMode) + (p.CpuBoost ? "" : ", CPU boost off") +
@@ -409,6 +409,7 @@ namespace TDPal
                             AppLog.Write("power plan changed outside the app; turning CPU boost off again");
                             CpuBoost.TurnOff();
                         }
+                        else if (p.CpuBoost && CpuBoost.IsModeDisabled()) CpuBoost.TurnOn(); // logs what it did
                         int m = ec.GetMode();
                         if (m < 0) return;
                         string diff = null;
